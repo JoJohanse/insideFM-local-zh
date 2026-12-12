@@ -1,8 +1,25 @@
 diff --git a/FishSub.pyw b/FishSub.pyw
-index bb72e2e..b96c694 100644
+index bb72e2e..04ef703 100644
 --- a/FishSub.pyw
 +++ b/FishSub.pyw
-@@ -1658,6 +1658,7 @@ class Bar:
+@@ -1649,6 +1649,16 @@ def _resolve_overlap(items):
+             out.append(dict(it, rect=(r[0], ny, r[2], r[3])))
+         else:
+             out.append(it)
++    # 台标是挂在歌词面板顶上的标签：歌词被别的条挤上去时它必须跟着一起上去，
++    # 否则会正好落进被推上来的歌词块中间——看着就是「电台名和歌词重叠」。
++    st = by.get('station')
++    if st is not None:
++        sr = st.get('rect') or (0, 0, 0, 0)
++        if sr[3] > 0:
++            want = max(0, ny - 10 - int(sr[3]))
++            if want < int(sr[1]):
++                out = [dict(it, rect=(sr[0], want, sr[2], sr[3])) if it is st else it
++                       for it in out]
+     return out
+ 
+ 
+@@ -1658,6 +1668,7 @@ class Bar:
      def __init__(self, root, key):
          self.root = root
          self.key = key
@@ -10,7 +27,7 @@ index bb72e2e..b96c694 100644
          self.cfg = conf['bars'][key]
          self.labels = []
          self.lines = []
-@@ -1778,6 +1779,21 @@ class Bar:
+@@ -1778,6 +1789,21 @@ class Bar:
          # 只做「别整条掉出屏幕」的最低限度夹取：顶边只要还在屏幕里就原样保留，
          # 不按高度反推位置（按高度夹会让重进设置时整条上下跳一截）。
          y = max(vy, min(_y, vy + sh - 40))
@@ -32,7 +49,7 @@ index bb72e2e..b96c694 100644
          if int(self.cfg['y']) != y:
              self.cfg['y'] = y
          self.cfg['yr'] = y / float(_sh0)
-@@ -2855,6 +2871,15 @@ class App:
+@@ -2855,6 +2881,15 @@ class App:
                  # 记住此刻在放哪一首，供"台标认出 = 这首歌属于这个台"的学习用
                  self._music_aid = (item.get('audio_id') or '').strip()
                  self._music_ts = time.monotonic()
@@ -48,7 +65,7 @@ index bb72e2e..b96c694 100644
              if key in ('radio', 'music'):
                  # 电台念白、电台里放歌，两条路都要能定出是哪个台
                  self.update_station(item)
-@@ -2924,6 +2949,13 @@ class App:
+@@ -2924,6 +2959,13 @@ class App:
              bar = self.bars.get(key)
              if bar is None:
                  continue
