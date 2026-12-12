@@ -1,0 +1,28 @@
+[package]
+name = "insidefm-asi"
+version = "1.0.0"
+edition = "2021"
+description = "insideFM-local-zh ASI host for VODKA: starts the subtitle overlay with the game and stops it on exit"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_System_JobObjects",
+    "Win32_Storage_FileSystem",
+] }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

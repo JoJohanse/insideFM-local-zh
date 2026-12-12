@@ -1,0 +1,6 @@
+# build artefacts
+src/asi/target/
+src/asi/Cargo.lock
+# installer/runtime state
+install.log
+*.log

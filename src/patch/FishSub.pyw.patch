@@ -1,0 +1,373 @@
+--- a/FishSub.pyw
++++ b/FishSub.pyw
+@@ -55,11 +55,26 @@
+ MUSIC_TRACKS = os.path.join(HERE, 'GameSub', 'music', 'tracks.sqlite')
+ CFG = os.path.join(HERE, 'engine.json')
+ RES_DIR = os.path.join(HERE, 'GameSub', 'resources.json')
++RES_ACTIVE = os.path.join(HERE, 'GameSub', 'resources.active.json')  # 可选：按通道开关裁过的清单
+ CONF_PATH = os.path.join(HERE, 'config.json')
+ LOG_PATH = os.path.join(HERE, 'fishsub.log')
+ 
+ OVERLAY = None          # _overlay.Overlay 实例（运行态画字）
+ BARS = {}               # key -> Bar
++_FONT_CACHE = {}        # (family, px, weight) -> tkfont.Font，上限 96 个，避免每次 apply 新建几十个
++
++
++def _cached_font(family, px, weight):
++    weight = 'bold' if weight == 'bold' else 'normal'
++    key = (family, int(px), weight)
++    f = _FONT_CACHE.get(key)
++    if f is None:
++        # 字号档位有限（KIND_PX 乘几个固定 scale），缓存不会无限增长。
++        if len(_FONT_CACHE) >= 96:
++            _FONT_CACHE.clear()
++        f = tkfont.Font(family=family, size=-int(px), weight=weight)
++        _FONT_CACHE[key] = f
++    return f
+ 
+ 
+ def _hex_rgb(val, fallback='#cfd8e3'):
+@@ -395,7 +410,7 @@
+     device='auto', auto_device=True, hold=2.4, font='Microsoft YaHei', color='#ffffff',
+     size=26, visible=True, offset_ms=0, music=True, caption=True, status=False,
+     game_only=True, game_process='larp,larpcity,vodka,lvegas,moxya,gta,gta6,scarlett,scarlettx,xvalkyrie,victory,darner,arclab,game_scarlett_master,america,americalauncher,americaluncher,rockstar,rockstargames,rockstarlauncher,rgl,vicecity,grandtheftauto', align='right',
+-    last_station='',
++    last_station='', unload_disabled=False,
+     bars={k: dict(x=0, y=0, w=BAR_WIDTH[k], scale=1.0, lines=BAR_LINES[k],
+                    on=True, placed=False, color='',
+                    align=('e' if k == 'music' else 'c'))
+@@ -471,21 +486,30 @@
+         log('launcher open failed', repr(exc))
+ 
+ 
+-_ROTATE = [True]
++_LOG_NEXT_ROTATE = [0.0]
++
++
++def _rotate_log_if_needed():
++    """超过 8MB 就轮转一份；由调用方控制检查频率（见 log）。"""
++    try:
++        if os.path.getsize(LOG_PATH) <= 8 * 1024 * 1024:
++            return
++        old = LOG_PATH + '.1'
++        if os.path.exists(old):
++            os.remove(old)
++        os.replace(LOG_PATH, old)
++    except OSError:
++        pass
+ 
+ 
+ def log(*parts):
+     try:
+-        if _ROTATE[0]:
+-            _ROTATE[0] = False
+-            try:
+-                if os.path.getsize(LOG_PATH) > 8 * 1024 * 1024:     # 8MB 就轮转一份
+-                    old = LOG_PATH + '.1'
+-                    if os.path.exists(old):
+-                        os.remove(old)
+-                    os.replace(LOG_PATH, old)
+-            except OSError:
+-                pass
++        # 原来 _ROTATE[0] 进程里只翻一次 False，之后再不检查 —— 长会话把
++        # fishsub.log 写到几百 MB。改成按时间节流，持续运行也会轮转。
++        now = time.monotonic()
++        if now >= _LOG_NEXT_ROTATE[0]:
++            _LOG_NEXT_ROTATE[0] = now + 30.0
++            _rotate_log_if_needed()
+         with open(LOG_PATH, 'a', encoding='utf-8') as fh:
+             fh.write(time.strftime('%H:%M:%S ') + ' '.join(str(p) for p in parts) + '\n')
+     except OSError:
+@@ -550,6 +574,69 @@
+     return json.loads(json.dumps(DEFAULTS))
+ 
+ 
++# 资源包 id -> 配置里的 bar key。不同上游版本警情 id 不同，都列上；
++# station 是显示层台名条，没有独立识别资源，不动它。
++_RES_BAR_IDS = {
++    'music': ('music',), 'radio': ('radio',), 'npc': ('npc',),
++    'police': ('policehud',), 'police_unified': ('policehud',),
++    'police_dispatch': ('policehud',), 'police_officers': ('policehud',),
++    'police_radio_supplement': ('policehud',),
++}
++
++
++def active_resources_path(cfg=None):
++    """生成按通道开关裁剪过的 resources 清单，返回给 worker 用的路径。
++
++    unload_disabled 默认关：打开后，关掉的条对应资源会被标 enabled=false，
++    worker 就不 mmap 它的索引（警情库 5GB，关掉能省几百 MB）。原版
++    resources.json 绝不改写；生成失败一律回退到原路径，宁可多占内存也不能
++    起不来。worker 每秒查一次 mtime，配置热重载时本函数会按需重写。
++    """
++    cfg = cfg if cfg is not None else conf
++    if not cfg.get('unload_disabled', False):
++        return RES_DIR
++    try:
++        with open(RES_DIR, encoding='utf-8') as fh:
++            doc = json.load(fh)
++        rows = doc.get('resources')
++        if not isinstance(rows, list) or not rows:
++            return RES_DIR
++        bars = cfg.get('bars') or {}
++        changed = False
++        # 上游要求至少启用 1 个资源，全关会让 worker 直接报错退出。
++        # 真把四条全关了就保住第一条，宁可多认一路也别把引擎弄死。
++        wants = {}
++        for row in rows:
++            if isinstance(row, dict):
++                rid = str(row.get('id') or '').strip().lower()
++                keys = _RES_BAR_IDS.get(rid)
++                if keys:
++                    wants[rid] = all(bool((bars.get(k) or {}).get('on', True)) for k in keys)
++        if wants and not any(wants.values()):
++            first = next(iter(wants))
++            log('resources filter: all channels off, keeping', first)
++            wants[first] = True
++        for row in rows:
++            if not isinstance(row, dict):
++                continue
++            rid = str(row.get('id') or '').strip().lower()
++            want = wants.get(rid)
++            if want is None:
++                continue
++            if row.get('enabled', True) != want:
++                row['enabled'] = want
++                changed = True
++        if not changed and os.path.isfile(RES_ACTIVE):
++            return RES_ACTIVE
++        with open(RES_ACTIVE, 'w', encoding='utf-8') as fh:
++            json.dump(doc, fh, ensure_ascii=False, indent=1)
++        log('resources filtered', 'path', os.path.basename(RES_ACTIVE))
++        return RES_ACTIVE
++    except Exception as exc:
++        log('resources filter failed', repr(exc)[:100])
++        return RES_DIR
++
++
+ def front_exe():
+     """当前前台窗口的 exe 文件名（小写，不含路径）。失败返回 ''。"""
+     try:
+@@ -1084,7 +1171,7 @@
+         self.proc = None
+         self.alive = False
+         self.device = None
+-        self.events = queue.Queue()
++        self.events = queue.Queue(maxsize=512)   # 有界：worker 抽风时不能把堆内存吃光
+         self.stream = None
+         self._auto_switch_done = False
+         self.level = 0.0        # 当前抓到的声音大小（0~1，带衰减），给看门狗判断"有没有声音"
+@@ -1095,6 +1182,44 @@
+     def log(self, *parts):
+         log('[engine]', *parts)
+ 
++    def _queue_event(self, ev):
++        """入队一个 worker 事件；队列满了优先挤掉统计类事件。返回是否入队。"""
++        try:
++            self.events.put_nowait(ev)
++            return True
++        except queue.Full:
++            pass
++        # 先看队首是不是不重要的统计事件，是就直接顶掉（常见且 O(1)）。
++        try:
++            first = self.events.get_nowait()
++        except queue.Empty:
++            return False
++        if first.get('event') in ('credit', 'loopback'):
++            try:
++                self.events.put_nowait(ev)
++                return True
++            except queue.Full:
++                return False
++        # 队首是字幕/警情：扫一遍找统计事件换掉，保住这条新事件。
++        kept = [first]
++        replaced = False
++        while True:
++            try:
++                old = self.events.get_nowait()
++            except queue.Empty:
++                break
++            if not replaced and old.get('event') in ('credit', 'loopback'):
++                kept.append(ev)
++                replaced = True
++            else:
++                kept.append(old)
++        for item in kept:
++            try:
++                self.events.put_nowait(item)
++            except queue.Full:
++                pass
++        return replaced
++
+     def start(self, device):
+         self.stop()
+         self.device = device or 'auto'
+@@ -1105,7 +1230,7 @@
+         env['GAMESUB_LOOPBACK'] = '0'
+         if USE_WORKER:
+             cmd = [RUNTIME, '-X', 'utf8', '-u', '-m', 'gamesub',
+-                   '--resources', RES_DIR, '--language', 'zh-Hans', 'veyra-worker']
++                   '--resources', active_resources_path(), '--language', 'zh-Hans', 'veyra-worker']
+         else:
+             cmd = [RUNTIME, '-X', 'utf8', '-u', '-m', 'gamesub',
+                    '--db', DB, '--config', CFG, 'listen',
+@@ -1198,11 +1323,12 @@
+             except ValueError:
+                 continue
+             if isinstance(ev, dict) and (ev.get('event') or ev.get('state')):
+-                self.events.put(ev)
++                # 这个标志必须独立于队列：队列满时丢掉 error 事件也不能让
++                # 看门狗每 8 秒拉一个新 worker（没资源时重开永远没用）。
+                 if (ev.get('event') == 'error'
+                         and 'No recognition resources' in str(ev.get('message') or '')):
+-                    # 没下字幕库：重开多少次都一样，别每 8 秒拉一个新进程
+                     self._no_res_at = time.monotonic()
++                self._queue_event(ev)
+         self.log('worker exited', proc.poll())
+ 
+     def _audio(self, my=None):
+@@ -1705,8 +1831,7 @@
+         wrap_room = max(120, int(room * 1.07) + int(14 * s))
+ 
+         def font_for(px, kind):
+-            return tkfont.Font(family=fam, size=-px,
+-                               weight='bold' if _kbase(kind) == 'c' else 'normal')
++            return _cached_font(fam, px, 'bold' if _kbase(kind) == 'c' else 'normal')
+ 
+         def px_of(kind):
+             return max(13, int(round(base * KIND_PX.get(_kbase(kind), 0.7))))
+@@ -1737,7 +1862,7 @@
+             lb.configure(text=text, fg=fg, justify=jus, anchor=_anc,
+                          wraplength=(wrap_room if wrap else 0),
+                          font=(fam, -px, 'bold' if _kbase(kind) == 'c' else 'normal'))
+-            sizes.append((px, kind, text, wrap, f.metrics('linespace'), nlines, chunks))
++            sizes.append((px, kind, text, wrap, f.metrics('linespace'), nlines, chunks, wid))
+ 
+         _anc_all = {'left': 'w', 'center': 'center', 'right': 'e'}[al]
+         for _sh in getattr(self, 'shadows', []):
+@@ -1748,7 +1873,7 @@
+ 
+         # 紧凑行距：按各自字高排，整体在窗内垂直居中；换行的行按实际行数占高
+         gaps = []
+-        for (px, kind, _t, _wrap, _ls, nlines, _ch) in sizes:
++        for (px, kind, _t, _wrap, _ls, nlines, _ch, _wid) in sizes:
+             if _kbase(kind) in ('t', 'c'):
+                 g = int(px * 1.24)
+             else:
+@@ -1784,10 +1909,9 @@
+                 self.win.update_idletasks()
+         # 条身只包住实际文字：闪烁/重合成的面积跟着变小，字一个不动
+         need = 0
+-        for _px, _kind, _text, _wrap, _ls, _nl, _ch in sizes:
++        for _px, _kind, _text, _wrap, _ls, _nl, _ch, _wp in sizes:
+             if not (_text or '').strip():
+                 continue
+-            _wp = font_for(_px, _kind).measure(_text)
+             if _wrap:
+                 _wp = min(room, _wp)
+             need = max(need, _wp)
+@@ -1829,7 +1953,7 @@
+ 
+         top = 0
+         y = top
+-        for i, ((px, kind, text, _w, _ls, _nl, _chunks), g) in enumerate(zip(sizes, gaps)):
++        for i, ((px, kind, text, _w, _ls, _nl, _chunks, _wid), g) in enumerate(zip(sizes, gaps)):
+             if i >= len(self.labels):
+                 break
+             lb = self.labels[i]
+@@ -1894,7 +2018,7 @@
+         room = max(160, _sw0 - int(96 * _s))
+         items = []
+         ly = 0
+-        for _bi, ((px, kind, text, _wrap, _ls, _nl, _chunks0), g) in enumerate(zip(sizes, gaps)):
++        for _bi, ((px, kind, text, _wrap, _ls, _nl, _chunks0, _wid), g) in enumerate(zip(sizes, gaps)):
+             if (text or '').strip():
+                 _ic = (getattr(self, 'line_icons', None) or {}).get(_bi, '')
+                 # 行尾是全角标点时，那个标点占一格、墨迹只占左半格，
+@@ -2317,7 +2441,10 @@
+                   width=14, activebackground='#3a6fd0').place(x=150, y=286)
+         tk.Button(win, text='保存并应用', command=apply, bg='#2b2d31', fg='#d8dee9',
+                   relief='flat', font=(conf['font'], -15), width=12).place(x=290, y=286)
+-        tk.Button(win, text='关闭', command=win.destroy, bg='#2b2d31', fg='#d8dee9',
++        def _close_settings():
++            win.destroy()
++            self.win = None       # 别长期拿着已销毁 widget 的 Python 包装对象
++        tk.Button(win, text='关闭', command=_close_settings, bg='#2b2d31', fg='#d8dee9',
+                   relief='flat', font=(conf['font'], -15), width=7).place(x=414, y=286)
+         tk.Label(win, text='Ctrl+F2 启动器   Ctrl+F1 编辑布局   Ctrl+Alt+↑↓ 字号',
+                  bg='#1e1f22', fg='#7f8a99',
+@@ -2325,7 +2452,7 @@
+         tk.Label(win, text='编辑布局：拖条移动 · 滚轮等比缩放 · Esc 结束（自动保存）',
+                  bg='#1e1f22', fg='#6d7c90',
+                  font=(conf['font'], -13)).place(x=22, y=372)
+-        win.protocol('WM_DELETE_WINDOW', win.destroy)
++        win.protocol('WM_DELETE_WINDOW', _close_settings)
+ 
+ 
+ # ---------------------------------------------------------------- 主程序
+@@ -2414,6 +2541,15 @@
+         m.add_command(label='重新探测设备', command=self.redetect)
+         m.add_separator()
+         m.add_command(label='退出', command=self.quit)
++        # tk_popup 不负责销毁菜单；反复右键会攒下一堆 Tcl 菜单对象。
++        def _close():
++            try:
++                m.unpost()
++                m.destroy()
++            except tk.TclError:
++                pass
++        m.bind('<Unmap>', lambda _e: _close())
++        self.root.after(10000, _close)   # 兜底：某些系统不派发 Unmap
+         m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+ 
+     def toggle(self):
+@@ -2479,6 +2615,11 @@
+             save_conf(conf)
+         finally:
+             self.engine.stop()
++            if OVERLAY is not None:
++                try:
++                    OVERLAY.close()
++                except Exception:
++                    pass
+             self.root.quit()
+ 
+     # 热键
+@@ -3132,12 +3273,22 @@
+                 self.engine.stop()
+             except Exception:
+                 pass
++            if OVERLAY is not None:
++                try:
++                    OVERLAY.close()
++                except Exception:
++                    pass
+             self.root.quit()
+             self.root.destroy()
+             return
+         try:
+-            while True:
+-                ev = self.engine.events.get_nowait()
++            # 原先一个 tick 无上限抽空整条队列。事件风暴时能把 Tk 主线程卡死
++            # 好几秒；给个上限，剩下的留给下一 tick，队列本身也已加界。
++            for _ in range(200):
++                try:
++                    ev = self.engine.events.get_nowait()
++                except queue.Empty:
++                    break
+                 kind = ev.get('event') or 'caption'
+                 self._last_audio = time.monotonic()
+                 if kind == 'caption':
+@@ -3375,6 +3526,12 @@
+                 return
+         conf = load_conf()
+         log('conf reload')
++        # 通道开关变了就重写裁剪清单；worker 每秒查 mtime 自动 reconfigure，
++        # 不必重启整个进程。关掉的资源会 close 掉连接，mmap 页逐步退回。
++        try:
++            active_resources_path()
++        except Exception as exc:
++            log('resources refresh failed', repr(exc)[:100])
+         for key, bar in self.bars.items():
+             keep = list(bar.lines)
+             bar.cfg = conf['bars'].get(key, bar.cfg)

@@ -1,0 +1,129 @@
+--- a/_overlay.py
++++ b/_overlay.py
+@@ -220,7 +220,15 @@
+         self.hdc_win = gdi32.CreateCompatibleDC(None)
+         self.hbm, self.bits = _dib(self.hdc_win, self.sw, self.sh)
+         self.old = gdi32.SelectObject(self.hdc_win, self.hbm)
+-        self.buf = np.zeros((self.sh, self.sw, 4), dtype=np.uint8)   # BGRA 预乘
++        # 原来这里再开一份 self.buf = np.zeros((sh,sw,4), uint8)，每帧全屏清零、
++        # 再整屏 np.copyto 到 DIB —— 1080p 8MB、4K 32MB、三屏最多 127MB 的常驻副本。
++        # DIB section 的 bits 本身就是一块连续内存，直接拿 numpy view 当画布，
++        # 只按脏矩形清零/写入，既省内存又省每帧整屏拷贝。
++        self.buf = np.ctypeslib.as_array(
++            ctypes.cast(self.bits, ctypes.POINTER(ctypes.c_ubyte)),
++            shape=(self.sh, self.sw, 4))
++        self._dirty = []                # 上一帧画过的 rect，重画前先擦掉
++        self._scratch = None            # 复用的 float32 工作缓冲，按历史最大条尺寸增长
+         self._visible = False
+         self._empty = True
+ 
+@@ -236,7 +244,7 @@
+         gdi32.SetTextAlign(hdc, 0)
+         font = gdi32.CreateFontW(-px, 0, 0, 0, 700 if bold else 400, 0, 0, 0,
+                                  1, 0, 0, 0, 0, 'Microsoft YaHei UI')
+-        gdi32.SelectObject(hdc, font)
++        old_font = gdi32.SelectObject(hdc, font)
+         layout = wt.RECT(int(left) if left is not None else 0, 0, w, h)
+         flags = 0x00000020 | 0x00000004 | 0x00000800          # SINGLELINE|VCENTER|NOPREFIX
+         if left is not None:
+@@ -249,6 +257,8 @@
+         arr = np.ctypeslib.as_array(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ubyte)),
+                                     shape=(w * h * 4,)).reshape(h, w, 4)
+         cov = (arr[:, :, 2].astype(np.float32) / 255.0)      # R 通道就是覆盖度
++        # 字体还选在 DC 里时 DeleteObject 会被 GDI 拒绝，长时间跑会攒一万个 HFONT。
++        gdi32.SelectObject(hdc, old_font)
+         gdi32.DeleteObject(font)
+         gdi32.DeleteDC(hdc)
+         gdi32.DeleteObject(hbm)
+@@ -263,10 +273,11 @@
+         hdc = gdi32.CreateCompatibleDC(None)
+         font = gdi32.CreateFontW(-px, 0, 0, 0, 700 if bold else 400, 0, 0, 0,
+                                  1, 0, 0, 0, 0, 'Microsoft YaHei UI')
+-        gdi32.SelectObject(hdc, font)
++        old_font = gdi32.SelectObject(hdc, font)
+         layout = wt.RECT(0, 0, 4096, px * 3)
+         user32.DrawTextW(hdc, ctypes.c_wchar_p(text), -1, ctypes.byref(layout),
+                          0x00000020 | 0x00000400 | 0x00000800)     # SINGLELINE|CALCRECT|NOPREFIX
++        gdi32.SelectObject(hdc, old_font)
+         gdi32.DeleteObject(font)
+         gdi32.DeleteDC(hdc)
+         return max(0, int(layout.right - layout.left))
+@@ -316,10 +327,23 @@
+         reg[:, :, 3] = c * 255 + reg[:, :, 3] * (1 - c)
+ 
+     def render(self, items):
+-        self.buf[:] = 0
++        # 只擦上一帧和这一帧要画的区域，不再整屏清零（buf 现在就是 DIB view）。
++        drawn = []
+         k = getattr(self, 'scale', 1.0)
+         for it in items:
+             x, y, w, h = [int(round(v * k)) for v in it['rect']]
++            if w > 2 and h > 2 and x < self.sw and y < self.sh:
++                x0, y0 = max(0, x), max(0, y)
++                ww = min(w, self.sw - x0)
++                hh = min(h, self.sh - y0)
++                if ww > 2 and hh > 2:
++                    drawn.append((y0, x0, y0 + hh, x0 + ww))
++        for y0, x0, y1, x1 in self._dirty + drawn:
++            if y1 > y0 and x1 > x0:
++                self.buf[y0:y1, x0:x1] = 0
++        self._dirty = drawn
++        for it in items:
++            x, y, w, h = [int(round(v * k)) for v in it['rect']]
+             if w <= 2 or h <= 2 or x >= self.sw or y >= self.sh:
+                 continue
+             w = min(w, self.sw - max(0, x))
+@@ -330,7 +354,13 @@
+             y = max(0, y)
+             plate = it.get('plate') or (0, 0, 0, 0)
+             pr, pg, pb, pa = plate
+-            dst = self.buf[y:y + h, x:x + w].astype(np.float32)   # 工作副本（最后写回）
++            # 复用 float32 工作缓冲：原来每条字幕每帧都 astype 一份（警情条
++            # 一张就 6MB+），GC 压力和峰值都很高。按需增长，之后一直复用。
++            sh0, sw0, sc0 = self._scratch.shape if self._scratch is not None else (0, 0, 0)
++            if sh0 < h or sw0 < w:
++                self._scratch = np.empty((max(sh0, h), max(sw0, w), 4), dtype=np.float32)
++            dst = self._scratch[:h, :w]
++            dst[:] = self.buf[y:y + h, x:x + w]
+             if pa > 0:
+                 a0 = pa / 255.0
+                 dst[:, :, 0] = pb * a0
+@@ -453,10 +483,8 @@
+                     reg[:, :, 1] = g * c + reg[:, :, 1] * (1 - c)
+                     reg[:, :, 2] = r * c + reg[:, :, 2] * (1 - c)
+                     reg[:, :, 3] = c * 255 + reg[:, :, 3] * (1 - c)
+-            self.buf[y:y + h, x:x + w] = np.clip(dst, 0, 255).astype(np.uint8)
+-        np.copyto(np.ctypeslib.as_array(ctypes.cast(self.bits, ctypes.POINTER(ctypes.c_ubyte)),
+-                                        shape=(self.sh * self.sw * 4,)).reshape(self.sh, self.sw, 4),
+-                  self.buf)
++            np.clip(dst, 0, 255, out=dst)
++            self.buf[y:y + h, x:x + w] = dst.astype(np.uint8)
+         self._empty = not items
+         self._blit()
+ 
+@@ -515,12 +543,11 @@
+             self._visible = False
+ 
+     def clear(self):
+-        self.buf[:] = 0
+-        # 清零后必须写回 DIB 再 blit：只改 buf 不改 bits，UpdateLayeredWindow
+-        # 刷上去的还是上一帧，屏幕永远擦不掉（1.7.9.1 靠后面的 hide() 掩盖了这个洞）。
+-        np.copyto(np.ctypeslib.as_array(ctypes.cast(self.bits, ctypes.POINTER(ctypes.c_ubyte)),
+-                                        shape=(self.sh * self.sw * 4,)).reshape(self.sh, self.sw, 4),
+-                  self.buf)
++        # buf 就是 DIB view，按脏矩形清完直接 blit；不必再整屏清零 + 整屏拷贝。
++        for y0, x0, y1, x1 in self._dirty:
++            if y1 > y0 and x1 > x0:
++                self.buf[y0:y1, x0:x1] = 0
++        self._dirty = []
+         self._empty = True
+         self._blit()
+ 
+@@ -532,3 +559,7 @@
+             user32.DestroyWindow(self.hwnd)
+         except Exception:
+             pass
++        # DIB 已删，numpy view 指向的是已释放内存；清掉引用避免后续误用。
++        self.buf = None
++        self._scratch = None
++        self._dirty = []
