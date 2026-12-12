@@ -10,7 +10,8 @@
     3. Applies this project's memory-refactor patches to the overlay sources.
     4. Drops insidefm.asi + insidefm.ini into mods\, so VODKA starts the overlay with
        the game and kills it on exit.
-    5. Optionally downloads the subtitle resource packs now (-DownloadResources).
+    5. Unpacks the subtitle resource packs from packs\ (shipped with the repo,
+       verified by SHA-256; no upstream download needed).
 
   It never touches the game install. Re-running is safe: existing files are kept
   unless -Force is given.
@@ -18,7 +19,8 @@
 [CmdletBinding()]
 param(
   [string]$Vodka,
-  [switch]$DownloadResources,
+  [string]$PacksDir,
+  [switch]$SkipPackHash,
   [switch]$Force,
   [switch]$DryRun
 )
@@ -134,12 +136,24 @@ if (Test-Path -LiteralPath $PatchDir) {
     $tp = Join-Path $Payload $target
     if (-not (Test-Path -LiteralPath $tp)) { Write-Log "patch target missing: $target"; continue }
     if ($git) {
-      & git -C $Payload apply --check $p.FullName 2>$null
-      if ($LASTEXITCODE -eq 0) {
-        & git -C $Payload apply $p.FullName
-        Write-Log "patched $target"
-      } else {
-        Write-Log "patch $target already applied or not applicable; skipped"
+      # git writes patch diagnostics to stderr; under Stop that would kill the
+      # whole install, so relax the preference just around these calls.
+      $prevEap = $ErrorActionPreference
+      $ErrorActionPreference = 'Continue'
+      try {
+        $out = & git -C $Payload apply --check $p.FullName 2>&1
+        if ($LASTEXITCODE -eq 0) {
+          $out = & git -C $Payload apply $p.FullName 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            Write-Log "patched $target"
+          } else {
+            Write-Log ("patch {0} failed: {1}" -f $target, (($out | Out-String).Trim()))
+          }
+        } else {
+          Write-Log "patch $target already applied or not applicable; skipped"
+        }
+      } finally {
+        $ErrorActionPreference = $prevEap
       }
     } else {
       Write-Log 'git not found; cannot apply patches. Install Git, or use the pre-patched release.'
@@ -160,14 +174,64 @@ if ($Force -or -not (Test-Path -LiteralPath $cfg)) {
 }
 
 # ---------------------------------------------------------------- 4. resources
+# Resource packs ship with the project -- no upstream download any more. The three
+# small zips live in <repo>\packs\; police is fetched from Releases as two volumes
+# (<name>.zip.part1/.part2). Names, sizes and SHA-256: packs\README.md.
+# Data: Veyra-LocalizationPlus 2026.12.8, GPL-3.0 (see THIRD-PARTY.md).
 $Packs = @(
-  @{ Id='music'; Name='LocalizationPlus-Database-Music-2026.12.7.zip';  Size=50673095;  Optional=$false },
-  @{ Id='radio'; Name='LocalizationPlus-Database-Radio-2026.12.7.zip';  Size=36241317;  Optional=$false },
-  @{ Id='npc';   Name='LocalizationPlus-Database-NPC-2026.12.7.zip';    Size=83148109;  Optional=$false },
-  @{ Id='police';Name='LocalizationPlus-Database-Police-2026.12.7.zip'; Size=2070438918; Optional=$true }
+  @{ Id='music';  Name='LocalizationPlus-Database-Music-2026.12.8.zip';  Bytes=50949074;   Sha256='383f99b24c1be4315c1b39a69e5cd73c2afee4be04132114bca7837d610b2732'; Optional=$false },
+  @{ Id='radio';  Name='LocalizationPlus-Database-Radio-2026.12.8.zip';  Bytes=36441395;   Sha256='0b1bb778d84c2927bf6808e51ea54fc7be068c56bfdd8bc89a16c8ec980cfece'; Optional=$false },
+  @{ Id='npc';    Name='LocalizationPlus-Database-NPC-2026.12.8.zip';    Bytes=84064908;   Sha256='014c461b040190d6259bc4d580749918b1f3439824ed3425978504afe9326f7b'; Optional=$false },
+  @{ Id='police'; Name='LocalizationPlus-Database-Police-2026.12.8.zip'; Bytes=3427014344; Sha256='7e6d325e5579ee6ebb2fc5bf75ab71c960794a442598738a6ba7895b65bc28af'; Optional=$true }
 )
-$RelBase = 'https://github.com/liusihang/Veyra-LocalizationPlus/releases/download/localizationplus-db-2026.12.7/'
-$MirrorBase = 'https://ghfast.top/'
+
+function Get-PackDirs {
+  $dirs = @()
+  if ($PacksDir) { $dirs += $PacksDir }
+  $dirs += @((Join-Path $Repo 'packs'), (Join-Path $Repo 'dist\packs'))
+  return $dirs
+}
+
+function Join-PackParts([string[]]$Parts, [string]$Out) {
+  # Concatenate release volumes (< 2 GiB each) back into one zip.
+  $dst = [System.IO.File]::Create($Out)
+  try {
+    foreach ($p in $Parts) {
+      $src = [System.IO.File]::OpenRead($p)
+      try { $src.CopyTo($dst, 1048576) } finally { $src.Dispose() }
+    }
+  } finally {
+    $dst.Dispose()
+  }
+}
+
+function Find-PackSource([hashtable]$Pack) {
+  # Returns @{ Path = <zip to read>; Temp = <delete afterwards?> } or $null.
+  # Accepts either the whole zip or GitHub-release style volumes <Name>.part1/.part2/...
+  foreach ($d in Get-PackDirs) {
+    if (-not (Test-Path -LiteralPath $d)) { continue }
+    $zip = Join-Path $d $Pack.Name
+    if (Test-Path -LiteralPath $zip) { return @{ Path = (Resolve-Path -LiteralPath $zip).Path; Temp = $false } }
+    $parts = @()
+    for ($i = 1; ; $i++) {
+      $pp = Join-Path $d ("{0}.part{1}" -f $Pack.Name, $i)
+      if (-not (Test-Path -LiteralPath $pp)) { break }
+      $parts += (Resolve-Path -LiteralPath $pp).Path
+    }
+    if ($parts.Count -ge 2) {
+      $sum = ($parts | ForEach-Object { (Get-Item -LiteralPath $_).Length } | Measure-Object -Sum).Sum
+      if ($sum -ne $Pack.Bytes) {
+        throw ("{0}: volumes add up to {1} bytes, expected {2} -- a volume is missing?" -f $Pack.Name, $sum, $Pack.Bytes)
+      }
+      $tmp = Join-Path $env:TEMP ("insidefm-pack-" + $Pack.Name)
+      if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+      Write-Log ("{0}: joining {1} parts" -f $Pack.Id, $parts.Count)
+      Join-PackParts $parts $tmp
+      return @{ Path = $tmp; Temp = $true }
+    }
+  }
+  return $null
+}
 
 function Get-PackStatus {
   $missing = @()
@@ -180,55 +244,50 @@ function Get-PackStatus {
   return $missing
 }
 
-$missingPacks = Get-PackStatus
+function Expand-PackZip([string]$Zip, [string]$Id) {
+  # Entry-by-entry with overwrite: every pack carries its own GameSub\resources.json,
+  # so ExtractToDirectory() would abort on the second pack.
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $za = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+  try {
+    foreach ($e in $za.Entries) {
+      if ([string]::IsNullOrEmpty($e.Name)) { continue }
+      try {
+        $dest = Join-Path $Payload $e.FullName
+        $dir = Split-Path -Parent $dest
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
+      } catch { Write-Log ("  skipped {0}: {1}" -f $e.FullName, $_.Exception.Message) }
+    }
+  } finally {
+    $za.Dispose()
+  }
+}
+
+$missingPacks = @(Get-PackStatus)
 if ($missingPacks.Count -gt 0) {
   Write-Log ("missing resource packs: {0}" -f ($missingPacks -join ', '))
   Write-Log 'the overlay cannot recognise anything without them (no lyrics, no captions)'
 }
-if ($DownloadResources -and $missingPacks.Count -gt 0) {
-  $tmp = Join-Path $env:TEMP 'insidefm-packs'
-  if (-not (Test-Path -LiteralPath $tmp)) { New-Item -ItemType Directory -Path $tmp | Out-Null }
-  foreach ($p in $Packs) {
-    if ($missingPacks -notcontains $p.Id) { continue }
-    $zip = Join-Path $tmp $p.Name
-    if ((Test-Path -LiteralPath $zip) -and ((Get-Item $zip).Length -lt $p.Size)) {
-      Remove-Item -LiteralPath $zip -Force
-    }
-    if (-not (Test-Path -LiteralPath $zip)) {
-      Write-Log ("downloading {0} ({1:N0} MB)" -f $p.Id, ($p.Size/1MB))
-      $urls = @(($MirrorBase + $RelBase + $p.Name), ($RelBase + $p.Name))
-      $ok = $false
-      foreach ($u in $urls) {
-        for ($try = 1; $try -le 3; $try++) {
-          & curl.exe -L --fail -C - --connect-timeout 25 --max-time 3600 -o $zip $u
-          if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $zip) -and ((Get-Item $zip).Length -ge $p.Size)) { $ok = $true; break }
-          Start-Sleep -Seconds 3
-        }
-        if ($ok) { break }
-      }
-      if (-not $ok) {
-        if ($p.Optional) { Write-Log ("{0} download failed; skipping (police HUD will be off)" -f $p.Id); continue }
-        throw ("Failed to download the required {0} resource pack." -f $p.Id)
-      }
+foreach ($p in $Packs) {
+  if ($missingPacks -notcontains $p.Id) { Write-Log ("{0}: already installed" -f $p.Id); continue }
+  $src = Find-PackSource $p
+  if (-not $src) {
+    $msg = "pack {0} is not in packs\ -- put {1} (or its .part1/.part2 volumes) there and re-run" -f $p.Id, $p.Name
+    if ($p.Optional) { Write-Log ($msg + ' -- skipping, police channel unavailable'); continue }
+    throw $msg
+  }
+  try {
+    if (-not $SkipPackHash) {
+      $len = (Get-Item -LiteralPath $src.Path).Length
+      if ($len -ne $p.Bytes) { throw ("{0}: size mismatch ({1} != {2}) -- incomplete pack, or a Git LFS pointer" -f $p.Name, $len, $p.Bytes) }
+      Write-Log ("{0}: verifying sha256" -f $p.Id)
+      if ((Get-FileSha256 $src.Path) -ne $p.Sha256) { throw ("{0}: SHA-256 mismatch" -f $p.Name) }
     }
     Write-Log ("extracting {0}" -f $p.Id)
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    try {
-      [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $Payload, [System.Text.Encoding]::UTF8)
-    } catch {
-      Write-Log ("{0}: extract error ({1}); trying entry-by-entry" -f $p.Id, $_.Exception.Message)
-      $za = [System.IO.Compression.ZipFile]::OpenRead($zip)
-      foreach ($e in $za.Entries) {
-        try {
-          $dest = Join-Path $Payload $e.FullName
-          $dir = Split-Path -Parent $dest
-          if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
-        } catch { Write-Log ("  skipped {0}" -f $e.FullName) }
-      }
-      $za.Dispose()
-    }
-    Remove-Item -LiteralPath $zip -Force
+    Expand-PackZip $src.Path $p.Id
+  } finally {
+    if ($src.Temp -and (Test-Path -LiteralPath $src.Path)) { Remove-Item -LiteralPath $src.Path -Force -ErrorAction SilentlyContinue }
   }
 }
 # Police ships as a compact .distribution tree; let the upstream preparer expand it.
@@ -237,9 +296,15 @@ if ((Test-Path -LiteralPath (Join-Path $Payload 'GameSub\prepare-needed.txt')) -
   Write-Log 'preparing police resources (one-time, large)'
   & (Join-Path $Payload 'runtime\python.exe') $prep (Join-Path $Payload 'GameSub') | Out-Host
 }
-$after = Get-PackStatus
+# Regenerate GameSub\resources.available.json so the engine only opens libs that exist.
+$packsPy = Join-Path $Payload '_packs.py'
+$py = Join-Path $Payload 'runtime\python.exe'
+if ((Test-Path -LiteralPath $packsPy) -and (Test-Path -LiteralPath $py)) {
+  & $py $packsPy (Join-Path $Payload 'GameSub') | ForEach-Object { Write-Log ("packs: {0}" -f $_) }
+}
+$after = @(Get-PackStatus)
 if ($after.Count -gt 0) {
-  Write-Log ("still missing: {0} -- open FishSub启动器.exe and click 下载 to fetch them" -f ($after -join ', '))
+  Write-Log ("still missing: {0} -- drop the zips into packs\ and re-run the installer" -f ($after -join ', '))
 } else {
   Write-Log 'all resource packs present'
 }

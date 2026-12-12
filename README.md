@@ -42,38 +42,45 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 2. 下载上游 FishSub v1.7.9.5 发行包（校验 SHA-256），解压到 `mods\insideFM-local-zh\`；
 3. 打上本项目的内存重构补丁；
 4. 把 `insidefm.asi` + `insidefm.ini` 放进 `mods\`；
-5. 写首次运行的 `config.json`。
+5. 写首次运行的 `config.json`；
+6. 从仓库的 `packs\` 校验并解压四个字幕资源包，重生成 `resources.available.json`。
+
+前置：三个小包随仓库自带，Police 两卷从 [Releases](https://github.com/JoJohanse/insideFM-local-zh/releases)
+的 `packs-2026.12.8` 下载后丢进 `packs\`（文件名与校验和见
+[`packs/README.md`](packs/README.md)）。
 
 可选参数：
 
 | 参数 | 作用 |
 |---|---|
 | `-Vodka <path>` | 指定 vodka-win64 目录 |
+| `-PacksDir <path>` | 资源包 zip 所在目录（默认 `packs\`）|
+| `-SkipPackHash` | 跳过 zip 的 SHA-256 校验（不推荐）|
 | `-Force` | 重新解压/覆盖已有文件 |
-| `-DownloadResources` | 顺带自动下载并解压四个字幕资源包（约 2.2 GB）|
 | `-DryRun` | 只检查路径，不写文件 |
 
-### 资源包（必需，体积大，不随仓库分发）
+### 资源包（必需，随仓库 + Release 分发）
 
-**发行包与上游一样不含字幕数据库。没有它们，字幕一句都不会显示**（引擎只会报 `No recognition resources available`）。
+**没有字幕数据库，字幕一句都不会显示**（引擎只会报 `No recognition resources available`）。
 
-推荐让安装器一次下完：
+三个小包直接放在仓库的 `packs\` 里，安装器不再联网下载；Police 太大，切成两卷挂 Release：
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1 -DownloadResources
-```
+| 包 | 分发方式 | 压缩 | 解压 | 必需 |
+|---|---|---|---|---|
+| Music（歌词）| 仓库 `packs\` | 51 MB | 71 MB | 是 |
+| Radio（电台）| 仓库 `packs\` | 36 MB | 61 MB | 是 |
+| NPC（路人对话）| 仓库 `packs\` | 84 MB | 169 MB | 是 |
+| Police（警情，`2026.12.8-communications`）| Release 两卷 | 3.42 GB | 6.0 GB | 否 |
 
-会依次下载并解压 Music（48 MB）/ Radio（35 MB）/ NPC（79 MB）/ Police（约 2 GB，可选）到 `GameSub\`。Police 只是警情面板用，缺它不影响歌词与对白。
+Police 单包 3.4 GB，既超仓库单文件 100 MB 限制，也超 Release 单文件 2 GiB 上限，所以切成
+`...zip.part1` / `...zip.part2` 各 1.71 GB。把两卷放进 `packs\` 后安装器会**自动拼接**、
+校验整包 SHA-256 再解压；少下一卷会直接报错。手动 `copy /b part1+part2 out.zip` 也可以。
 
-也可以手动补：打开一次
+Police 只服务警情面板，缺它不影响歌词与对白；没装时 `_packs.py` 会自动把它从
+`resources.available.json` 里剔掉。
 
-```
-vodka-win64\mods\insideFM-local-zh\FishSub启动器.exe
-```
-
-点【下载】。补齐后即可关闭，之后由 VODKA 自动拉起，不用再开启动器。
-
-资源与识别引擎来自上游 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（GPL-3.0），本项目不重新分发这些数据。
+识别引擎与数据来自上游 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)
+的 `2026.12.8` 发布（GPL-3.0）。本项目只打包分发，不改数据内容。
 
 ## 使用
 
@@ -117,6 +124,7 @@ cargo build --release
 ```
 insideFM-local-zh\
   install.ps1            一次性安装器
+  packs\                 字幕资源包 zip（2026.12.8 数据库；Police 走 Release 分卷）
   dist\
     insidefm.asi         编译好的 ASI 宿主（Rust）
     insidefm.ini         默认配置

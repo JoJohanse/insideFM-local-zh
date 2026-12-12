@@ -22,8 +22,7 @@ FishSub 自己没有识别能力。语音识别、字幕检索、警情解析全
 请向上游作者索取；也可以直接使用 GitHub 上带 tag 的 2.2.3 系列自行替换
 `app/gamesub` 与 `libs`（FishSub 的进程协议在 2.2.x 各版本间保持兼容）。
 
-想完全避开这一条，用启动器的【下载】按钮自己取上游版本，或者把上游 zip 丢进
-`GameSub` 点【一键解压】—— 那样你手上这份 FishSub 发布包本身就不含引擎。
+想完全避开这一条，把上游 zip 丢进 `GameSub` 点【一键解压】替换成你自己的引擎。
 
 ## 字幕数据库（GameSub/*.json 之外的 sqlite 文件）
 
@@ -32,7 +31,8 @@ FishSub 自己没有识别能力。语音识别、字幕检索、警情解析全
 | 项目 | LocalizationPlus-Database |
 | 仓库 | https://github.com/liusihang/Veyra-LocalizationPlus/releases |
 | 许可证 | 随上游项目，GPL-3.0 |
-| 本包内 | **不含**。发布包只带 `GameSub/resources.json` 与 `resources.available.json` 两份清单，字幕库首次使用时由启动器从上游现取。 |
+| 本包内 | **随项目分发**。`localizationplus-db-2026.12.8` 的 Music / Radio / NPC 三个 zip 在仓库 `packs\`；Police 因体积切成两卷挂 Release（`<name>.zip.part1/.part2`）。均原样打包，未修改任何数据。GPL-3.0 意义上，数据本身即其对应源码；许可证全文见 `LICENSE-GPL-3.0.txt`。 |
+| 装到哪里 | 安装器校验 SHA-256 后解压到 `mods\insideFM-local-zh\GameSub\`；运行时不再联网取库。 |
 
 ## 运行时（runtime/）
 
@@ -65,5 +65,5 @@ FishSub 的包内确实不含任何 ANR 权重或模型文件。
 | FishSub 本体（启动器、叠字层、打包脚本） | MIT | 可以，保留声明即可 |
 | 识别引擎 `app/gamesub`、`libs` | GPL-3.0 | 可以，但须保留声明并提供对应源码 |
 | 引擎依赖（`app/licenses/` 所列） | 各自开源许可 | 随包保留许可证文本 |
-| 字幕数据库 | GPL-3.0（随上游） | 本发布包不含，由用户从上游获取 |
+| 字幕数据库 `packs\*.zip` | GPL-3.0（随上游） | 可以，原样分发并保留 `LICENSE-GPL-3.0.txt` 与来源说明 |
 | Python 运行时 `runtime/` | PSF | 可以，保留许可证 |

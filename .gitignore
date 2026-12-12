@@ -4,3 +4,9 @@ src/asi/Cargo.lock
 # installer/runtime state
 install.log
 *.log
+.alma-snapshots
+# police pack ships as GitHub Release volumes (3.4 GB), never in the repo
+packs/LocalizationPlus-Database-Police-*.zip
+packs/*.part1
+packs/*.part2
+packs/*.part3
