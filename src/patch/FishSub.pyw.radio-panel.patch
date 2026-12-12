@@ -1,0 +1,64 @@
+diff --git a/FishSub.pyw b/FishSub.pyw
+index bb72e2e..b96c694 100644
+--- a/FishSub.pyw
++++ b/FishSub.pyw
+@@ -1658,6 +1658,7 @@ class Bar:
+     def __init__(self, root, key):
+         self.root = root
+         self.key = key
++        BARS[key] = self
+         self.cfg = conf['bars'][key]
+         self.labels = []
+         self.lines = []
+@@ -1778,6 +1779,21 @@ class Bar:
+         # 只做「别整条掉出屏幕」的最低限度夹取：顶边只要还在屏幕里就原样保留，
+         # 不按高度反推位置（按高度夹会让重进设置时整条上下跳一截）。
+         y = max(vy, min(_y, vy + sh - 40))
++        if self.key == 'station' and self.cfg.get('follow_music', True):
++            # 台标默认钉在歌词面板正上方，不跟着手拖的位置走：
++            # 两条永远不重叠，换分辨率也不会跑。
++            _mb = BARS.get('music')
++            if _mb is not None and _mb is not self:
++                # 优先跟歌词条窗口的真实位置；第一次 layout 时它还没 map，
++                # winfo_y 会是 0，那就退回配置里的 y。
++                try:
++                    _my = int(_mb.win.winfo_y())
++                except Exception:
++                    _my = 0
++                if _my <= self.h + 8:
++                    _my = int(_mb.cfg.get('y') or 0)
++                if _my > self.h + 8:
++                    y = max(vy, _my - self.h - int(24 * s))
+         if int(self.cfg['y']) != y:
+             self.cfg['y'] = y
+         self.cfg['yr'] = y / float(_sh0)
+@@ -2855,6 +2871,15 @@ class App:
+                 # 记住此刻在放哪一首，供"台标认出 = 这首歌属于这个台"的学习用
+                 self._music_aid = (item.get('audio_id') or '').strip()
+                 self._music_ts = time.monotonic()
++                # 电台条和音乐条可以摆在同一个矩形里（广告 / 歌词共用一块面板）。
++                # 一旦认出了歌曲，广告条立刻让位，否则两边会在同一位置叠字。
++                try:
++                    _rb = self.bars.get('radio')
++                    if _rb is not None and any((t or '').strip() for t, _ in _rb.lines):
++                        _rb.until = 0.0          # 先掐掉 hold，否则空帧会被忽略
++                        _rb.set_lines([], 0.0)
++                except Exception:
++                    pass
+             if key in ('radio', 'music'):
+                 # 电台念白、电台里放歌，两条路都要能定出是哪个台
+                 self.update_station(item)
+@@ -2924,6 +2949,13 @@ class App:
+             bar = self.bars.get(key)
+             if bar is None:
+                 continue
++            if key == 'radio':
++                # 电台条和歌词条摆在同一块矩形时，歌词优先：
++                # 广告/念白等到歌词到期再上，否则两块字会叠在一起。
++                _mb = self.bars.get('music')
++                if (_mb is not None and _mb.until > time.monotonic()
++                        and any((t or '').strip() for t, _ in _mb.lines)):
++                    continue
+             lines = self.caption_lines_of(item, ev)
+             if lines:
+                 bar.set_lines(lines, time.monotonic() + conf['hold'])

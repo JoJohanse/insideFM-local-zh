@@ -131,10 +131,18 @@ if ($needPayload) {
 # ---------------------------------------------------------------- 2. patches
 if (Test-Path -LiteralPath $PatchDir) {
   $git = Get-Command git -ErrorAction SilentlyContinue
-  foreach ($p in Get-ChildItem -LiteralPath $PatchDir -Filter '*.patch') {
-    $target = $p.Name -replace '\.patch$', ''
-    $tp = Join-Path $Payload $target
-    if (-not (Test-Path -LiteralPath $tp)) { Write-Log "patch target missing: $target"; continue }
+  foreach ($p in Get-ChildItem -LiteralPath $PatchDir -Filter '*.patch' | Sort-Object Name) {
+    # Patch name -> target file: exact stem, or a stem that carries a label
+    # (FishSub.pyw.radio-panel.patch -> FishSub.pyw) so one file can take
+    # several patches in alphabetical order.
+    $stem = $p.Name -replace '\.patch$', ''
+    $target = $null
+    foreach ($f in Get-ChildItem -LiteralPath $Payload -File) {
+      if ($stem -eq $f.Name -or $stem.StartsWith($f.Name + '.')) {
+        if (-not $target -or $f.Name.Length -gt $target.Length) { $target = $f.Name }
+      }
+    }
+    if (-not $target) { Write-Log "patch target missing: $stem"; continue }
     if ($git) {
       # git writes patch diagnostics to stderr; under Stop that would kill the
       # whole install, so relax the preference just around these calls.
