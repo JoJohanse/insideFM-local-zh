@@ -11,20 +11,27 @@
 | Police `2026.12.8-communications` | 警情面板（可选） | **Release 分卷** | 3.42 GB | 6.0 GB |
 
 三个小包随仓库走（各自都低于 GitHub 单文件 100 MB 限制）。Police 一个包就 3.4 GB，
-既超仓库限制也超 Release 单文件 2 GiB 上限，所以切成 **7 个 512 MiB 分片**挂在
+既超仓库限制也超 Release 单文件 2 GiB 上限，所以切成 **13 个 256 MiB 分片**挂在
 **Releases → `packs-2026.12.8`** 下：
 
 | 分片 | 字节 | SHA-256 |
 |---|---|---|
-| `...zip.part1` | 536,870,912 | `4f69ca451904ea8618b7b91cbd0db8eb858630e1a3574777b1abd47c4ce07d0d` |
-| `...zip.part2` | 536,870,912 | `d2acce4efd80ea1d633be0615285dc5c24effae458d66b8018584b219b2f152e` |
-| `...zip.part3` | 536,870,912 | `000c242c2f09b50c28ae1008f7e10f5f20f8a2de6300191885b04f70b2e57859` |
-| `...zip.part4` | 536,870,912 | `91164730298fca54289168b5084a986146e9d0025c142d4a2cfe371135003663` |
-| `...zip.part5` | 536,870,912 | `7b9a3a7bbe7135a091333d575286e5c7f6ec97f838f4dcce317605ac8876a88c` |
-| `...zip.part6` | 536,870,912 | `ae9866a6262de676efb7136501ef5338c423e8ffe9d3a621eef12dbbabb22e49` |
-| `...zip.part7` | 205,788,872 | `51daacf1389e7b0cf3140e6a2210c80e78d7cf0532949d1f6594b52f0e2dacba` |
+| `...zip.part1` | 268,435,456 | `00b3145d21bf544a17c9a0e4c3f07759718d1d4dec75d680f8f59020b4b26eb0` |
+| `...zip.part2` | 268,435,456 | `823c2cfdcaccb2f8087a35e0414ef2d7012dd4260dcefee30ea11b5dad3b6d95` |
+| `...zip.part3` | 268,435,456 | `de9735f6aa67f7513e85882f322283fac7fd6d5535e9610020558fd018207539` |
+| `...zip.part4` | 268,435,456 | `01043e98eceba72190753721c6656563fb41f94fb9d82713c6ec371b74e3757a` |
+| `...zip.part5` | 268,435,456 | `dfd0009b77d1c60be7de7b94e1b388b135fe0a727da506f3b5fb5888c00edca7` |
+| `...zip.part6` | 268,435,456 | `1b97e58a59f085639b80b375afc04111468adf3ddd537d91e4ccc594c6d2a168` |
+| `...zip.part7` | 268,435,456 | `4891478b6d19f549da899b45f0d30c7c8e3971cbf1317ea68ea1d894cb4595c4` |
+| `...zip.part8` | 268,435,456 | `7dcaf03ea6609e1a81afca14a4a8075bbe60a9eef12979e3659c419828774b18` |
+| `...zip.part9` | 268,435,456 | `9fc5686fc9accd532454a56aca855b429836b6b1422d813349c735525e3a1941` |
+| `...zip.part10` | 268,435,456 | `f132a86deefecdd6fc3cb05ac20c7cd1bf14c3fe83134570c69796a5993e9ee6` |
+| `...zip.part11` | 268,435,456 | `a6976c210e677b56c6412c173f65c3f23134f232295413fc76dea1f9a98bf7ed` |
+| `...zip.part12` | 268,435,456 | `4988f0b51646c6abeb54a6461f8bbf0b464c2480b7943f713901f6a9fcd1e805` |
+| `...zip.part13` | 205,788,872 | `51daacf1389e7b0cf3140e6a2210c80e78d7cf0532949d1f6594b52f0e2dacba` |
 
-分 7 片是为了上传能断点续传（断了只重传那一片），下载时也可以并发拉。
+分这么多片是为了上传能断点续传：这条线只有 ~300 KB/s 且时不时断，一片 512 MiB 断一次
+要重来半小时，256 MiB 则最多 15 分钟。下载时也可以并发拉。
 
 把所有分片和三个 zip 一起放进 `packs\`（或任意目录，用 `-PacksDir` 指过去），跑安装器：
 
@@ -42,19 +49,24 @@ Police 也可以不装：安装器会提示跳过，警情通道自动从清单�
 ## 手动拼接（不想用安装器时）
 
 ```powershell
-# cmd：按顺序拼所有分片
+# cmd：按顺序拼所有分片（13 片）
 copy /b packs\LocalizationPlus-Database-Police-2026.12.8.zip.part1+ ^
         packs\LocalizationPlus-Database-Police-2026.12.8.zip.part2+ ^
         packs\LocalizationPlus-Database-Police-2026.12.8.zip.part3+ ^
         packs\LocalizationPlus-Database-Police-2026.12.8.zip.part4+ ^
         packs\LocalizationPlus-Database-Police-2026.12.8.zip.part5+ ^
         packs\LocalizationPlus-Database-Police-2026.12.8.zip.part6+ ^
-        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part7 ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part7+ ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part8+ ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part9+ ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part10+ ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part11+ ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part12+ ^
+        packs\LocalizationPlus-Database-Police-2026.12.8.zip.part13 ^
         packs\LocalizationPlus-Database-Police-2026.12.8.zip
 
-# 或 bash
-cat packs/LocalizationPlus-Database-Police-2026.12.8.zip.part{1..7} > \
-    packs/LocalizationPlus-Database-Police-2026.12.8.zip
+# 或 bash（推荐，一条就够）
+cat packs/LocalizationPlus-Database-Police-2026.12.8.zip.part{1..13} > packs/LocalizationPlus-Database-Police-2026.12.8.zip
 ```
 
 拼完对一下整包校验和：`7e6d325e5579ee6ebb2fc5bf75ab71c960794a442598738a6ba7895b65bc28af`。
@@ -74,7 +86,10 @@ cat packs/LocalizationPlus-Database-Police-2026.12.8.zip.part{1..7} > \
 ## 重新切分（换新版本时）
 
 ```bash
-split -b 512M -d --numeric-suffixes=1 -a 1 pack.zip "pack.zip.part"
+# 注意：-a 1 只够 9 片（数字后缀一位）；超过 9 片用 -a 2，
+# 但那样会得到 part01…part13，安装器要的是不带前导零的 part1…part13，
+# 所以片数多时直接用脚本切（见仓库 commit 历史里的做法）
+split -b 256M -d --numeric-suffixes=1 -a 2 pack.zip "pack.zip.part"
 sha256sum pack.zip.part* > SHA256SUMS.txt
 # 校验：拼回来要和原包一致
 cat pack.zip.part* | sha256sum
