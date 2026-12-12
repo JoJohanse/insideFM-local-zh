@@ -31,7 +31,7 @@ FishSub 自己没有识别能力。语音识别、字幕检索、警情解析全
 | 项目 | LocalizationPlus-Database |
 | 仓库 | https://github.com/liusihang/Veyra-LocalizationPlus/releases |
 | 许可证 | 随上游项目，GPL-3.0 |
-| 本包内 | **随项目分发**。`localizationplus-db-2026.12.8` 的 Music / Radio / NPC 三个 zip 在仓库 `packs\`；Police 因体积切成两卷挂 Release（`<name>.zip.part1/.part2`）。均原样打包，未修改任何数据。GPL-3.0 意义上，数据本身即其对应源码；许可证全文见 `LICENSE-GPL-3.0.txt`。 |
+| 本包内 | Music / Radio / NPC 三个 zip 随仓库 `packs\`（原样打包，未修改）。**Police 不再分发**：单包 3.42 GB 超出仓库与 Release 的单文件上限，请直接从上游 Veyra 获取。GPL-3.0 意义上数据本身即其对应源码；许可证全文见 `LICENSE-GPL-3.0.txt`。 |
 | 装到哪里 | 安装器校验 SHA-256 后解压到 `mods\insideFM-local-zh\GameSub\`；运行时不再联网取库。 |
 
 ## 运行时（runtime/）

@@ -182,10 +182,10 @@ if ($Force -or -not (Test-Path -LiteralPath $cfg)) {
 }
 
 # ---------------------------------------------------------------- 4. resources
-# Resource packs ship with the project -- no upstream download any more. The three
-# small zips live in <repo>\packs\; police is fetched from Releases as two volumes
-# (<name>.zip.part1..partN). Names, sizes and SHA-256: packs\README.md.
-# Data: Veyra-LocalizationPlus 2026.12.8, GPL-3.0 (see THIRD-PARTY.md).
+# Resource packs: the three small zips ship with the repo in <repo>\packs\. Police
+# (3.4 GB) is NOT redistributed -- users download it from the upstream project
+# (Veyra-LocalizationPlus releases) and drop it in packs\. Names, sizes and
+# SHA-256: packs\README.md. Data: GPL-3.0 (see THIRD-PARTY.md).
 $Packs = @(
   @{ Id='music';  Name='LocalizationPlus-Database-Music-2026.12.8.zip';  Bytes=50949074;   Sha256='383f99b24c1be4315c1b39a69e5cd73c2afee4be04132114bca7837d610b2732'; Optional=$false },
   @{ Id='radio';  Name='LocalizationPlus-Database-Radio-2026.12.8.zip';  Bytes=36441395;   Sha256='0b1bb778d84c2927bf6808e51ea54fc7be068c56bfdd8bc89a16c8ec980cfece'; Optional=$false },
@@ -281,7 +281,7 @@ foreach ($p in $Packs) {
   if ($missingPacks -notcontains $p.Id) { Write-Log ("{0}: already installed" -f $p.Id); continue }
   $src = Find-PackSource $p
   if (-not $src) {
-    $msg = "pack {0} is not in packs\ -- put {1} (or its .part1..partN volumes) there and re-run" -f $p.Id, $p.Name
+    $msg = "pack {0} is missing -- download {1} from the Veyra-LocalizationPlus releases and put it in packs\ (see packs\README.md)" -f $p.Id, $p.Name
     if ($p.Optional) { Write-Log ($msg + ' -- skipping, police channel unavailable'); continue }
     throw $msg
   }
@@ -312,7 +312,7 @@ if ((Test-Path -LiteralPath $packsPy) -and (Test-Path -LiteralPath $py)) {
 }
 $after = @(Get-PackStatus)
 if ($after.Count -gt 0) {
-  Write-Log ("still missing: {0} -- drop the zips into packs\ and re-run the installer" -f ($after -join ', '))
+  Write-Log ("still missing: {0} -- get the missing pack(s) from Veyra-LocalizationPlus and re-run" -f ($after -join ', '))
 } else {
   Write-Log 'all resource packs present'
 }

@@ -43,11 +43,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 3. 打上本项目的内存重构补丁；
 4. 把 `insidefm.asi` + `insidefm.ini` 放进 `mods\`；
 5. 写首次运行的 `config.json`；
-6. 从仓库的 `packs\` 校验并解压四个字幕资源包，重生成 `resources.available.json`。
+6. 从 `packs\` 校验并解压字幕资源包（三个随仓库，Police 需自备），重生成 `resources.available.json`。
 
-前置：三个小包随仓库自带，Police 的 13 个分片从 [Releases](https://github.com/JoJohanse/insideFM-local-zh/releases)
-的 `packs-2026.12.8` 下载后丢进 `packs\`（文件名与校验和见
-[`packs/README.md`](packs/README.md)）。
+前置：三个小包随仓库自带；Police 需要自己去上游下载（见下）。文件名与校验和见
+[`packs/README.md`](packs/README.md)。
 
 可选参数：
 
@@ -59,23 +58,25 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | `-Force` | 重新解压/覆盖已有文件 |
 | `-DryRun` | 只检查路径，不写文件 |
 
-### 资源包（必需，随仓库 + Release 分发）
+### 资源包（三个随仓库，Police 去上游下载）
 
 **没有字幕数据库，字幕一句都不会显示**（引擎只会报 `No recognition resources available`）。
 
-三个小包直接放在仓库的 `packs\` 里，安装器不再联网下载；Police 太大，切成 256 MiB 分片挂 Release：
-
-| 包 | 分发方式 | 压缩 | 解压 | 必需 |
+| 包 | 来源 | 压缩 | 解压 | 必需 |
 |---|---|---|---|---|
 | Music（歌词）| 仓库 `packs\` | 51 MB | 71 MB | 是 |
 | Radio（电台）| 仓库 `packs\` | 36 MB | 61 MB | 是 |
 | NPC（路人对话）| 仓库 `packs\` | 84 MB | 169 MB | 是 |
-| Police（警情，`2026.12.8-communications`）| Release 13 片 | 3.42 GB | 6.0 GB | 否 |
+| Police（警情，`2026.12.8-communications`）| **上游 Veyra 自行下载** | 3.42 GB | 6.0 GB | 否 |
 
-Police 单包 3.4 GB，既超仓库单文件 100 MB 限制，也超 Release 单文件 2 GiB 上限，所以切成
-`...zip.part1` … `...zip.part7`（前 6 片各 512 MiB，最后一片 196 MiB）。分片是为了上传能
-断点续传。把全部分片放进 `packs\` 后安装器会**按序拼接**、校验整包 SHA-256 再解压；
-少下一片会直接报错。手动 `copy /b part1+part2+… out.zip` 也可以。
+Police 单包 3.4 GB，超仓库单文件 100 MB 限制（也超 Release 单文件 2 GiB 上限），所以本项目
+不分发它，请从
+[Veyra-LocalizationPlus Releases](https://github.com/liusihang/Veyra-LocalizationPlus/releases)
+取 `localizationplus-db-2026.12.8` 里的 `LocalizationPlus-Database-Police-2026.12.8.zip`，
+放进 `packs\` 或用 `-PacksDir` 指过去。安装器按整包 SHA-256 校验后才解压。
+
+> 字幕数据库是 **Veyra-LocalizationPlus** 发的，不是 FishSub —— FishSub 只是叠字层与启动器，
+> 本身不含识别数据。上游新版本有时只发在网盘，GitHub 上可能还停着旧版本。
 
 Police 只服务警情面板，缺它不影响歌词与对白；没装时 `_packs.py` 会自动把它从
 `resources.available.json` 里剔掉。
