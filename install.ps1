@@ -184,7 +184,7 @@ if ($Force -or -not (Test-Path -LiteralPath $cfg)) {
 # ---------------------------------------------------------------- 4. resources
 # Resource packs ship with the project -- no upstream download any more. The three
 # small zips live in <repo>\packs\; police is fetched from Releases as two volumes
-# (<name>.zip.part1/.part2). Names, sizes and SHA-256: packs\README.md.
+# (<name>.zip.part1..partN). Names, sizes and SHA-256: packs\README.md.
 # Data: Veyra-LocalizationPlus 2026.12.8, GPL-3.0 (see THIRD-PARTY.md).
 $Packs = @(
   @{ Id='music';  Name='LocalizationPlus-Database-Music-2026.12.8.zip';  Bytes=50949074;   Sha256='383f99b24c1be4315c1b39a69e5cd73c2afee4be04132114bca7837d610b2732'; Optional=$false },
@@ -215,7 +215,7 @@ function Join-PackParts([string[]]$Parts, [string]$Out) {
 
 function Find-PackSource([hashtable]$Pack) {
   # Returns @{ Path = <zip to read>; Temp = <delete afterwards?> } or $null.
-  # Accepts either the whole zip or GitHub-release style volumes <Name>.part1/.part2/...
+  # Accepts either the whole zip or GitHub-release style volumes <Name>.part1..partN
   foreach ($d in Get-PackDirs) {
     if (-not (Test-Path -LiteralPath $d)) { continue }
     $zip = Join-Path $d $Pack.Name
@@ -281,7 +281,7 @@ foreach ($p in $Packs) {
   if ($missingPacks -notcontains $p.Id) { Write-Log ("{0}: already installed" -f $p.Id); continue }
   $src = Find-PackSource $p
   if (-not $src) {
-    $msg = "pack {0} is not in packs\ -- put {1} (or its .part1/.part2 volumes) there and re-run" -f $p.Id, $p.Name
+    $msg = "pack {0} is not in packs\ -- put {1} (or its .part1..partN volumes) there and re-run" -f $p.Id, $p.Name
     if ($p.Optional) { Write-Log ($msg + ' -- skipping, police channel unavailable'); continue }
     throw $msg
   }
