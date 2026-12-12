@@ -159,16 +159,89 @@ if ($Force -or -not (Test-Path -LiteralPath $cfg)) {
   Write-Log 'wrote config.json'
 }
 
-# ---------------------------------------------------------------- 4. resources (optional)
-if ($DownloadResources) {
-  $launcher = Join-Path $Payload 'FishSub启动器.exe'
-  if (Test-Path -LiteralPath $launcher) {
-    Write-Log 'launching the resource downloader (first run)'
-    Start-Process -FilePath $launcher -WorkingDirectory $Payload
-    Write-Log 'click 下载 in the launcher to fetch the four resource packs, then close it'
-  } else {
-    Write-Log 'launcher exe missing; open the overlay once to fetch resources'
+# ---------------------------------------------------------------- 4. resources
+$Packs = @(
+  @{ Id='music'; Name='LocalizationPlus-Database-Music-2026.12.7.zip';  Size=50673095;  Optional=$false },
+  @{ Id='radio'; Name='LocalizationPlus-Database-Radio-2026.12.7.zip';  Size=36241317;  Optional=$false },
+  @{ Id='npc';   Name='LocalizationPlus-Database-NPC-2026.12.7.zip';    Size=83148109;  Optional=$false },
+  @{ Id='police';Name='LocalizationPlus-Database-Police-2026.12.7.zip'; Size=2070438918; Optional=$true }
+)
+$RelBase = 'https://github.com/liusihang/Veyra-LocalizationPlus/releases/download/localizationplus-db-2026.12.7/'
+$MirrorBase = 'https://ghfast.top/'
+
+function Get-PackStatus {
+  $missing = @()
+  foreach ($p in $Packs) {
+    $sub = if ($p.Id -eq 'police') { 'police' } else { $p.Id }
+    $dir = Join-Path (Join-Path $Payload 'GameSub') $sub
+    if (-not (Test-Path -LiteralPath $dir)) { $missing += $p.Id; continue }
+    if (-not (Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue)) { $missing += $p.Id }
   }
+  return $missing
+}
+
+$missingPacks = Get-PackStatus
+if ($missingPacks.Count -gt 0) {
+  Write-Log ("missing resource packs: {0}" -f ($missingPacks -join ', '))
+  Write-Log 'the overlay cannot recognise anything without them (no lyrics, no captions)'
+}
+if ($DownloadResources -and $missingPacks.Count -gt 0) {
+  $tmp = Join-Path $env:TEMP 'insidefm-packs'
+  if (-not (Test-Path -LiteralPath $tmp)) { New-Item -ItemType Directory -Path $tmp | Out-Null }
+  foreach ($p in $Packs) {
+    if ($missingPacks -notcontains $p.Id) { continue }
+    $zip = Join-Path $tmp $p.Name
+    if ((Test-Path -LiteralPath $zip) -and ((Get-Item $zip).Length -lt $p.Size)) {
+      Remove-Item -LiteralPath $zip -Force
+    }
+    if (-not (Test-Path -LiteralPath $zip)) {
+      Write-Log ("downloading {0} ({1:N0} MB)" -f $p.Id, ($p.Size/1MB))
+      $urls = @(($MirrorBase + $RelBase + $p.Name), ($RelBase + $p.Name))
+      $ok = $false
+      foreach ($u in $urls) {
+        for ($try = 1; $try -le 3; $try++) {
+          & curl.exe -L --fail -C - --connect-timeout 25 --max-time 3600 -o $zip $u
+          if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $zip) -and ((Get-Item $zip).Length -ge $p.Size)) { $ok = $true; break }
+          Start-Sleep -Seconds 3
+        }
+        if ($ok) { break }
+      }
+      if (-not $ok) {
+        if ($p.Optional) { Write-Log ("{0} download failed; skipping (police HUD will be off)" -f $p.Id); continue }
+        throw ("Failed to download the required {0} resource pack." -f $p.Id)
+      }
+    }
+    Write-Log ("extracting {0}" -f $p.Id)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    try {
+      [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $Payload, [System.Text.Encoding]::UTF8)
+    } catch {
+      Write-Log ("{0}: extract error ({1}); trying entry-by-entry" -f $p.Id, $_.Exception.Message)
+      $za = [System.IO.Compression.ZipFile]::OpenRead($zip)
+      foreach ($e in $za.Entries) {
+        try {
+          $dest = Join-Path $Payload $e.FullName
+          $dir = Split-Path -Parent $dest
+          if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+          [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true)
+        } catch { Write-Log ("  skipped {0}" -f $e.FullName) }
+      }
+      $za.Dispose()
+    }
+    Remove-Item -LiteralPath $zip -Force
+  }
+}
+# Police ships as a compact .distribution tree; let the upstream preparer expand it.
+$prep = Join-Path $Payload '_prepare.py'
+if ((Test-Path -LiteralPath (Join-Path $Payload 'GameSub\prepare-needed.txt')) -and (Test-Path -LiteralPath $prep)) {
+  Write-Log 'preparing police resources (one-time, large)'
+  & (Join-Path $Payload 'runtime\python.exe') $prep (Join-Path $Payload 'GameSub') | Out-Host
+}
+$after = Get-PackStatus
+if ($after.Count -gt 0) {
+  Write-Log ("still missing: {0} -- open FishSub启动器.exe and click 下载 to fetch them" -f ($after -join ', '))
+} else {
+  Write-Log 'all resource packs present'
 }
 
 Write-Log 'done. Start the game through VODKA; the overlay follows it automatically.'

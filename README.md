@@ -50,18 +50,28 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 |---|---|
 | `-Vodka <path>` | 指定 vodka-win64 目录 |
 | `-Force` | 重新解压/覆盖已有文件 |
-| `-DownloadResources` | 安装后顺带打开资源下载器 |
+| `-DownloadResources` | 顺带自动下载并解压四个字幕资源包（约 2.2 GB）|
 | `-DryRun` | 只检查路径，不写文件 |
 
-### 资源包（需自行下载）
+### 资源包（必需，体积大，不随仓库分发）
 
-**发行包与上游一样不含字幕数据库。** 首次使用前，打开一次：
+**发行包与上游一样不含字幕数据库。没有它们，字幕一句都不会显示**（引擎只会报 `No recognition resources available`）。
+
+推荐让安装器一次下完：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -DownloadResources
+```
+
+会依次下载并解压 Music（48 MB）/ Radio（35 MB）/ NPC（79 MB）/ Police（约 2 GB，可选）到 `GameSub\`。Police 只是警情面板用，缺它不影响歌词与对白。
+
+也可以手动补：打开一次
 
 ```
 vodka-win64\mods\insideFM-local-zh\FishSub启动器.exe
 ```
 
-点【下载】补齐四个资源包（电台 / 音乐 / 路人 / 警情），约数 GB。补齐后即可关闭，之后由 VODKA 自动拉起，不用再开启动器。
+点【下载】。补齐后即可关闭，之后由 VODKA 自动拉起，不用再开启动器。
 
 资源与识别引擎来自上游 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（GPL-3.0），本项目不重新分发这些数据。
 

@@ -148,7 +148,7 @@
  def front_exe():
      """当前前台窗口的 exe 文件名（小写，不含路径）。失败返回 ''。"""
      try:
-@@ -1084,7 +1171,7 @@
+@@ -1084,17 +1171,58 @@
          self.proc = None
          self.alive = False
          self.device = None
@@ -157,7 +157,13 @@
          self.stream = None
          self._auto_switch_done = False
          self.level = 0.0        # 当前抓到的声音大小（0~1，带衰减），给看门狗判断"有没有声音"
-@@ -1095,6 +1182,44 @@
+ 
+         self.gen = 0            # 每次 start() 加一，旧的音频/读线程看到代次变了就退场
+         self._no_res_at = 0.0   # worker 报「No recognition resources」的时刻（monotonic）
++        self._last_migrate = 0.0    # 上次"静音换设备"探测的时刻
++        self._last_sound = 0.0      # 上次真正读到有声数据的时刻
++        self._migrator = None
+ 
      def log(self, *parts):
          log('[engine]', *parts)
  
@@ -202,7 +208,7 @@
      def start(self, device):
          self.stop()
          self.device = device or 'auto'
-@@ -1105,7 +1230,7 @@
+@@ -1105,7 +1233,7 @@
          env['GAMESUB_LOOPBACK'] = '0'
          if USE_WORKER:
              cmd = [RUNTIME, '-X', 'utf8', '-u', '-m', 'gamesub',
@@ -211,7 +217,69 @@
          else:
              cmd = [RUNTIME, '-X', 'utf8', '-u', '-m', 'gamesub',
                     '--db', DB, '--config', CFG, 'listen',
-@@ -1198,11 +1323,12 @@
+@@ -1130,9 +1258,61 @@
+         threading.Thread(target=self._reader, args=(my,), daemon=True).start()
+         if USE_WORKER:
+             threading.Thread(target=self._audio, args=(my,), daemon=True).start()
++            self._start_migrator()
+         self.log('worker', self.proc.pid, 'device', self.device)
+         return True
+ 
++    def _start_migrator(self):
++        """独立线程：游戏内长时间静音就换到真正出声的回环设备。
++
++        不能放在 _audio 的读循环里 —— WASAPI 回环在没有音频活动时 read() 会一直
++        阻塞不返回，循环体根本执行不到。玩家用 Steam 串流、切 HDMI、插拔耳机时，
++        字幕会永久停在没有声音的那一路上，看起来就是"一句歌词都不显示"。
++        """
++        if self._migrator is not None and self._migrator.is_alive():
++            return
++        def run(my):
++            while self.alive and self.gen == my:
++                time.sleep(5.0)
++                if not self.alive or self.gen != my:
++                    return
++                if not conf.get('auto_device', True):
++                    continue
++                if time.monotonic() - self._last_sound < 20.0:
++                    continue                      # 最近还有声音，别动
++                if time.monotonic() - self._last_migrate < 15.0:
++                    continue
++                self._last_migrate = time.monotonic()
++                cur = str(self.device or '')
++                try:
++                    pya = pyaudiowpatch.PyAudio()
++                except Exception:
++                    continue
++                try:
++                    skip = None
++                    if cur.startswith('loopback:'):
++                        try:
++                            skip = int(cur.split(':', 1)[1])
++                        except ValueError:
++                            skip = None
++                    other, other_peak = best_loopback(pya, skip=skip)
++                finally:
++                    try:
++                        pya.terminate()
++                    except Exception:
++                        pass
++                if other is not None and other_peak > 0.01:
++                    self.log('auto migrate', 'loopback:%d' % other,
++                             'peak %.3f' % other_peak, 'from', cur or '-')
++                    self.device = 'loopback:%d' % other
++                    self._auto_switch_done = True
++                    self.gen += 1
++                    threading.Thread(target=self.start, args=(self.device,),
++                                     daemon=True).start()
++                    return
++        self._migrator = threading.Thread(target=run, args=(self.gen,), daemon=True)
++        self._migrator.start()
++
+     def stop(self):
+         self.alive = False
+         proc, self.proc = self.proc, None
+@@ -1198,11 +1378,12 @@
              except ValueError:
                  continue
              if isinstance(ev, dict) and (ev.get('event') or ev.get('state')):
@@ -226,7 +294,24 @@
          self.log('worker exited', proc.poll())
  
      def _audio(self, my=None):
-@@ -1705,8 +1831,7 @@
+@@ -1234,7 +1415,15 @@
+                 y = np.frombuffer(buf, dtype=np.float32)
+                 if y.size:
+                     peak = max(peak, float(np.abs(y).max()))
+-                    self.level = max(float(np.abs(y).max()), self.level * 0.85)
++                    # 音频格式是归一化 float，物理上不会超过 1.0。驱动/回环偶尔吐出
++                    # 未初始化内存时 max() 会冲到 1e19，看门狗就会以为"有声音却没识别"
++                    # 而每 1.5 秒重启 worker —— 识别永远攒不够音频，一句字幕都出不来。
++                    _lv = float(np.abs(y).max())
++                    if not (_lv == _lv) or _lv < 0.0 or _lv > 1.5:
++                        _lv = 0.0
++                    self.level = max(_lv, self.level * 0.85)
++                    if _lv > 0.01:
++                        self._last_sound = time.monotonic()
+                 if (not self._auto_switch_done and conf.get('auto_device', True)
+                         and time.monotonic() - opened > 5.0 and peak < 0.004):
+                     # 默认那台是静音的（HDMI/显示器），换到真出声的那台
+@@ -1705,8 +1894,7 @@
          wrap_room = max(120, int(room * 1.07) + int(14 * s))
  
          def font_for(px, kind):
@@ -236,7 +321,7 @@
  
          def px_of(kind):
              return max(13, int(round(base * KIND_PX.get(_kbase(kind), 0.7))))
-@@ -1737,7 +1862,7 @@
+@@ -1737,7 +1925,7 @@
              lb.configure(text=text, fg=fg, justify=jus, anchor=_anc,
                           wraplength=(wrap_room if wrap else 0),
                           font=(fam, -px, 'bold' if _kbase(kind) == 'c' else 'normal'))
@@ -245,7 +330,7 @@
  
          _anc_all = {'left': 'w', 'center': 'center', 'right': 'e'}[al]
          for _sh in getattr(self, 'shadows', []):
-@@ -1748,7 +1873,7 @@
+@@ -1748,7 +1936,7 @@
  
          # 紧凑行距：按各自字高排，整体在窗内垂直居中；换行的行按实际行数占高
          gaps = []
@@ -254,7 +339,7 @@
              if _kbase(kind) in ('t', 'c'):
                  g = int(px * 1.24)
              else:
-@@ -1784,10 +1909,9 @@
+@@ -1784,10 +1972,9 @@
                  self.win.update_idletasks()
          # 条身只包住实际文字：闪烁/重合成的面积跟着变小，字一个不动
          need = 0
@@ -266,7 +351,7 @@
              if _wrap:
                  _wp = min(room, _wp)
              need = max(need, _wp)
-@@ -1829,7 +1953,7 @@
+@@ -1829,7 +2016,7 @@
  
          top = 0
          y = top
@@ -275,7 +360,7 @@
              if i >= len(self.labels):
                  break
              lb = self.labels[i]
-@@ -1894,7 +2018,7 @@
+@@ -1894,7 +2081,7 @@
          room = max(160, _sw0 - int(96 * _s))
          items = []
          ly = 0
@@ -284,7 +369,7 @@
              if (text or '').strip():
                  _ic = (getattr(self, 'line_icons', None) or {}).get(_bi, '')
                  # 行尾是全角标点时，那个标点占一格、墨迹只占左半格，
-@@ -2317,7 +2441,10 @@
+@@ -2317,7 +2504,10 @@
                    width=14, activebackground='#3a6fd0').place(x=150, y=286)
          tk.Button(win, text='保存并应用', command=apply, bg='#2b2d31', fg='#d8dee9',
                    relief='flat', font=(conf['font'], -15), width=12).place(x=290, y=286)
@@ -296,7 +381,7 @@
                    relief='flat', font=(conf['font'], -15), width=7).place(x=414, y=286)
          tk.Label(win, text='Ctrl+F2 启动器   Ctrl+F1 编辑布局   Ctrl+Alt+↑↓ 字号',
                   bg='#1e1f22', fg='#7f8a99',
-@@ -2325,7 +2452,7 @@
+@@ -2325,7 +2515,7 @@
          tk.Label(win, text='编辑布局：拖条移动 · 滚轮等比缩放 · Esc 结束（自动保存）',
                   bg='#1e1f22', fg='#6d7c90',
                   font=(conf['font'], -13)).place(x=22, y=372)
@@ -305,7 +390,7 @@
  
  
  # ---------------------------------------------------------------- 主程序
-@@ -2414,6 +2541,15 @@
+@@ -2414,6 +2604,15 @@
          m.add_command(label='重新探测设备', command=self.redetect)
          m.add_separator()
          m.add_command(label='退出', command=self.quit)
@@ -321,7 +406,7 @@
          m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
  
      def toggle(self):
-@@ -2479,6 +2615,11 @@
+@@ -2479,6 +2678,11 @@
              save_conf(conf)
          finally:
              self.engine.stop()
@@ -333,7 +418,7 @@
              self.root.quit()
  
      # 热键
-@@ -3132,12 +3273,22 @@
+@@ -3132,12 +3336,22 @@
                  self.engine.stop()
              except Exception:
                  pass
@@ -358,7 +443,7 @@
                  kind = ev.get('event') or 'caption'
                  self._last_audio = time.monotonic()
                  if kind == 'caption':
-@@ -3375,6 +3526,12 @@
+@@ -3375,6 +3589,12 @@
                  return
          conf = load_conf()
          log('conf reload')
@@ -371,3 +456,14 @@
          for key, bar in self.bars.items():
              keep = list(bar.lines)
              bar.cfg = conf['bars'].get(key, bar.cfg)
+@@ -3401,6 +3621,10 @@
+         if st and st not in ('SEARCHING', ''):
+             return
+         level = float(getattr(self.engine, 'level', 0.0) or 0.0)
++        # 兜底：音频是归一化 float，超过 1.5 或非有限值一定是坏数据。
++        # 拿它判"有声音却没识别"会让 worker 每 1.5 秒重启一次，识别永远起不来。
++        if not (0.0 <= level <= 1.5):
++            level = 0.0
+         if level >= 0.01:
+             # 有声音却没识别：1.5 秒就重开，5 秒防抖
+             STALL, COOL = 1.5, 5.0
