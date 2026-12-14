@@ -4,7 +4,7 @@
 
   What it does (run once; run again only to change settings):
     1. Locates vodka-win64 (or takes -Vodka) and its mods folder.
-    2. Downloads the upstream FishSub release (overlay app + embedded Python runtime)
+    2. Downloads the upstream overlay release (overlay app + embedded Python runtime)
        if the payload is missing, verifies its SHA-256, and unpacks it under
        mods\insideFM-local-zh\.
     3. Applies this project's memory-refactor patches to the overlay sources.
@@ -110,13 +110,14 @@ if ($DryRun) {
 }
 
 # ---------------------------------------------------------------- 1. payload
-$needPayload = $Force -or -not (Test-Path -LiteralPath (Join-Path $Payload 'FishSub.pyw'))
+# this fork renames the upstream entry script; accept either name when probing
+$needPayload = $Force -or -not ((Test-Path -LiteralPath (Join-Path $Payload 'insideFM.py')) -or (Test-Path -LiteralPath (Join-Path $Payload 'FishSub.pyw')))
 if ($needPayload) {
   $zip = Join-Path $env:TEMP 'insidefm-upstream.zip'
   if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
   $urls = @($Upstream.Url) + $Upstream.Mirrors
   if (-not (Invoke-Download $zip $urls $Upstream.Sha256)) {
-    throw 'Could not download the upstream FishSub release (all mirrors failed).'
+    throw 'Could not download the upstream overlay release (all mirrors failed).'
   }
   Write-Log 'extracting payload'
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -128,12 +129,31 @@ if ($needPayload) {
   Write-Log 'payload already present (use -Force to re-extract)'
 }
 
+# The upstream payload ships its files as FishSub.pyw / FishSub启动器.exe / fishsub.ico;
+# this fork renames them to insideFM.* so nothing user-visible carries the old name.
+foreach ($pair in @(@('FishSub.pyw', 'insideFM.py'), @('fishsub.ico', 'insideFM.ico'))) {
+  $src = Join-Path $Payload $pair[0]
+  $dst = Join-Path $Payload $pair[1]
+  if ((Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $dst)) {
+    Move-Item -LiteralPath $src -Destination $dst -Force
+    Write-Log ("renamed {0} -> {1}" -f $pair[0], $pair[1])
+  }
+}
+# ship our rebuilt launcher (compiled from the patched _launcher.cs) and drop the old exe
+$launcher = Join-Path $Payload 'insideFM启动器.exe'
+if (Test-Path -LiteralPath (Join-Path $Repo 'dist\insideFM启动器.exe')) {
+  Copy-Item -LiteralPath (Join-Path $Repo 'dist\insideFM启动器.exe') -Destination $launcher -Force
+  $oldExe = Join-Path $Payload 'FishSub启动器.exe'
+  if (Test-Path -LiteralPath $oldExe) { Remove-Item -LiteralPath $oldExe -Force }
+  Write-Log 'installed insideFM启动器.exe'
+}
+
 # ---------------------------------------------------------------- 2. patches
 if (Test-Path -LiteralPath $PatchDir) {
   $git = Get-Command git -ErrorAction SilentlyContinue
   foreach ($p in Get-ChildItem -LiteralPath $PatchDir -Filter '*.patch' | Sort-Object Name) {
     # Patch name -> target file: exact stem, or a stem that carries a label
-    # (FishSub.pyw.radio-panel.patch -> FishSub.pyw) so one file can take
+    # (insideFM.py.radio-panel.patch -> insideFM.py) so one file can take
     # several patches in alphabetical order.
     $stem = $p.Name -replace '\.patch$', ''
     $target = $null

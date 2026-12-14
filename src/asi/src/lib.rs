@@ -5,7 +5,7 @@
 //! layered windows), so this DLL only supervises it:
 //!
 //!   * on load it reads `insidefm.ini` beside the DLL and, if `enabled` is on, starts
-//!     `<payload>\runtime\pythonw.exe <payload>\FishSub.pyw`;
+//!     `<payload>\runtime\pythonw.exe <payload>\insideFM.py`;
 //!   * the child is put in a Job Object with `KILL_ON_JOB_CLOSE`. When the game process exits —
 //!     normally or by crash — the job handle closes and Windows kills the whole overlay tree
 //!     (pythonw + the recognition worker), with no work needed in the loader-locked detach path.
@@ -142,7 +142,7 @@ fn find_pythonw(dir: &Path) -> PathBuf {
 }
 
 fn start_child(dir: &Path, pairs: &[(String, String)]) -> Option<std::process::Child> {
-    let script = dir.join("FishSub.pyw");
+    let script = dir.join("insideFM.py");
     if !script.is_file() {
         log_line(&format!("payload missing: {}", script.display()));
         return None;

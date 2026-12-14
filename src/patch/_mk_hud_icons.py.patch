@@ -1,0 +1,10 @@
+diff --git a/_mk_hud_icons.py b/_mk_hud_icons.py
+index a719f4a..8f3c4df 100644
+--- a/_mk_hud_icons.py
++++ b/_mk_hud_icons.py
+@@ -1,4 +1,4 @@
+-"""从 Veyra 引擎的 QML Canvas 图标路径，光栅化成 FishSub 可用的 alpha 资材。
++"""从 Veyra 引擎的 QML Canvas 图标路径，光栅化成 insideFM 可用的 alpha 资材。
+ 
+ 源：E:\\Veyra-LocalizationPlus-2.2.5.2-NVIDIA\\app\\qml\\Veyra\\overlay\\PoliceChannelOverlay.qml
+   - :1794 视觉状态图标（18x18 坐标系，眼/划掉眼/搜索弧/菱形/报告框/横杠）

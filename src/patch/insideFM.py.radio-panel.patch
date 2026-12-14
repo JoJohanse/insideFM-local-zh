@@ -1,7 +1,7 @@
-diff --git a/FishSub.pyw b/FishSub.pyw
+diff --git a/insideFM.py b/insideFM.py
 index bb72e2e..04ef703 100644
---- a/FishSub.pyw
-+++ b/FishSub.pyw
+--- a/insideFM.py
++++ b/insideFM.py
 @@ -1649,6 +1649,16 @@ def _resolve_overlap(items):
              out.append(dict(it, rect=(r[0], ny, r[2], r[3])))
          else:

@@ -1,5 +1,5 @@
---- a/FishSub.pyw
-+++ b/FishSub.pyw
+--- a/insideFM.py
++++ b/insideFM.py
 @@ -55,11 +55,26 @@
  MUSIC_TRACKS = os.path.join(HERE, 'GameSub', 'music', 'tracks.sqlite')
  CFG = os.path.join(HERE, 'engine.json')

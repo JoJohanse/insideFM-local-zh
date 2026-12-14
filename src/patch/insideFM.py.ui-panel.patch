@@ -1,7 +1,23 @@
-diff --git a/FishSub.pyw b/FishSub.pyw
-index 04ef703..4e081b3 100644
---- a/FishSub.pyw
-+++ b/FishSub.pyw
+diff --git a/insideFM.py b/insideFM.py
+index 04ef703..8710001 100644
+--- a/insideFM.py
++++ b/insideFM.py
+@@ -1,5 +1,5 @@
+ # -*- coding: utf-8 -*-
+-"""FishSub — GTA6 歌词 / 电台 / 路人字幕条（自包含，不依赖 Veyra）
++"""insideFM — GTA6 歌词 / 电台 / 路人字幕条（自包含，不依赖 Veyra）
+ 
+ 走 GameSub 的 worker 协议（与原版 Veyra 同一条路）：自己把 WASAPI 回环音频打成
+ VASR 帧喂给 gamesub 的 worker，收三种事件各画一条独立置顶透明窗：
+@@ -57,7 +57,7 @@ CFG = os.path.join(HERE, 'engine.json')
+ RES_DIR = os.path.join(HERE, 'GameSub', 'resources.json')
+ RES_ACTIVE = os.path.join(HERE, 'GameSub', 'resources.active.json')  # 可选：按通道开关裁过的清单
+ CONF_PATH = os.path.join(HERE, 'config.json')
+-LOG_PATH = os.path.join(HERE, 'fishsub.log')
++LOG_PATH = os.path.join(HERE, 'insideFM.log')
+ 
+ OVERLAY = None          # _overlay.Overlay 实例（运行态画字）
+ BARS = {}               # key -> Bar
 @@ -410,7 +410,7 @@ DEFAULTS = dict(
      device='auto', auto_device=True, hold=2.4, font='Microsoft YaHei', color='#ffffff',
      size=26, visible=True, offset_ms=0, music=True, caption=True, status=False,
@@ -11,7 +27,7 @@ index 04ef703..4e081b3 100644
      bars={k: dict(x=0, y=0, w=BAR_WIDTH[k], scale=1.0, lines=BAR_LINES[k],
                     on=True, placed=False, color='',
                     align=('e' if k == 'music' else 'c'))
-@@ -422,6 +422,39 @@ VK = dict(f1=0x70, f2=0x71, up=0x26, down=0x28, left=0x25, right=0x27)
+@@ -422,14 +422,47 @@ VK = dict(f1=0x70, f2=0x71, up=0x26, down=0x28, left=0x25, right=0x27)
  VK_MODS = dict(f1=MOD_CONTROL, f2=MOD_CONTROL,
                 up=MOD_CONTROL | MOD_ALT, down=MOD_CONTROL | MOD_ALT,
                 left=MOD_CONTROL | MOD_ALT, right=MOD_CONTROL | MOD_ALT)
@@ -50,7 +66,74 @@ index 04ef703..4e081b3 100644
 +    return mods, vk
  
  FOCUS = '#4c8bf5'
- LAUNCHER_EXE = os.path.join(HERE, 'FishSub启动器.exe')
+-LAUNCHER_EXE = os.path.join(HERE, 'FishSub启动器.exe')
+-LAUNCHER_TITLE = 'FishSub 启动器'
++LAUNCHER_EXE = os.path.join(HERE, 'insideFM启动器.exe')
++LAUNCHER_TITLE = 'insideFM 启动器'
+ 
+ 
+ def launcher_windows():
+-    """所有标题是「FishSub 启动器」的顶层窗口 [(hwnd, pid)]。"""
++    """所有标题是「insideFM 启动器」的顶层窗口 [(hwnd, pid)]。"""
+     u = ctypes.windll.user32
+     out = []
+ 
+@@ -505,7 +538,7 @@ def _rotate_log_if_needed():
+ def log(*parts):
+     try:
+         # 原来 _ROTATE[0] 进程里只翻一次 False，之后再不检查 —— 长会话把
+-        # fishsub.log 写到几百 MB。改成按时间节流，持续运行也会轮转。
++        # insideFM.log 写到几百 MB。改成按时间节流，持续运行也会轮转。
+         now = time.monotonic()
+         if now >= _LOG_NEXT_ROTATE[0]:
+             _LOG_NEXT_ROTATE[0] = now + 30.0
+@@ -696,7 +729,7 @@ def focus_game():
+ 
+     Ctrl+F1 的布局遮罩是全屏 topmost，关掉它时 Windows 会把激活权交给 z 序里的
+     下一个 topmost 窗口 —— 也就是常驻置顶的启动器。焦点落到启动器上，in_game()
+-    就判 False，五条字幕同一秒全收（日志里那串 hide … not in game fishsub启动器.exe）。
++    就判 False，五条字幕同一秒全收（日志里那串 hide … not in game insidefm启动器.exe）。
+     """
+     hwnd = int(_FE.get('hwnd') or 0)
+     if not hwnd:
+@@ -728,8 +761,8 @@ _UI_PROCESS = frozenset((
+ ))
+ 
+ # 自家窗口：启动器面板 / 布局遮罩 / 字幕层。它们抢到前台不代表玩家离开了游戏。
+-_SELF_PROCESS = frozenset(('fishsub启动器.exe',))
+-_SELF_TITLE = 'fishsub 启动器'
++_SELF_PROCESS = frozenset(('insidefm启动器.exe',))
++_SELF_TITLE = 'insideFM 启动器'
+ # Windows 11 的 shell 子进程会莫名其妙地拿到前台（搜索框浮层、开始菜单预加载、
+ # 输入法宿主），它们不画任何东西，但 GetForegroundWindow 会返回它们：
+ # 日志里 searchhost.exe 一个人就占了 98 次 not in game，每次五条字幕一起收掉。
+@@ -756,7 +789,7 @@ _GAME_TITLE_RE = re.compile(
+ def _game_title_hit(title, games):
+     """标题里出现整词的 Grand Theft Auto / GTA V / Vice City 才当作在游戏里。
+ 
+-    不能拿子串直接比：会话窗口标题写着「对比 GtaSub 与 fishsub 项目」，
++    不能拿子串直接比：会话窗口标题写着「对比 GtaSub 与 insideFM 项目」，
+     'gta' 一命中就把聊天窗口当成游戏，字幕会一直压在别的软件上。
+     """
+     t = (title or '').lower()
+@@ -787,7 +820,7 @@ def in_game():
+         ttl = front_title()
+         # 前台是自家窗口时，保留上一次的判定：Ctrl+F1 关掉布局面板后焦点会落到
+         # 置顶的启动器上，以前这里一律判 False —— 五条字幕同一秒全 hide，而且
+-        # 只要启动器还压在前面就一直不回来（日志：hide … not in game fishsub启动器.exe）。
++        # 只要启动器还压在前面就一直不回来（日志：hide … not in game insidefm启动器.exe）。
+         # 切窗空窗（GetForegroundWindow 瞬时返回 0）也不收：日志 10:46:08 那次五条
+         # 同时 hide、打印的前台却是启动器，上一轮探测抓到的多半就是空窗。
+         mine = (not _FE['name']
+@@ -2426,7 +2459,7 @@ class ConfigScreen:
+             self.win.attributes('-alpha', 0.72)
+         except tk.TclError:
+             pass
+-        tk.Label(self.win, text='FishSub · 编辑布局', bg='#101a2a', fg='#ffffff',
++        tk.Label(self.win, text='insideFM · 编辑布局', bg='#101a2a', fg='#ffffff',
+                  font=(conf['font'], -28, 'bold'), padx=18, pady=8).place(x=50, y=40)
+         tk.Label(self.win, text=self.HINT, bg='#101a2a', fg='#9fb0c6',
+                  font=(conf['font'], -17), padx=14, pady=6).place(x=50, y=100)
 @@ -2447,102 +2480,345 @@ class ConfigScreen:
              pass
  
@@ -187,7 +270,7 @@ index 04ef703..4e081b3 100644
 -        win.title('FishSub 设置')
 +        F = conf['font']
 +        win = self.win = tk.Toplevel(app.root)
-+        win.title('FishSub 控制面板')
++        win.title('insideFM 控制面板')
          win.attributes('-topmost', True)
 -        win.configure(bg='#1e1f22')
 -        win.geometry('720x430+120+120')
@@ -275,7 +358,7 @@ index 04ef703..4e081b3 100644
 +        cv.place(x=20, y=8)
 +        self._skyline(cv)
 +        self._glow_canvas(cv, 14, 18, 'VICE CITY STYLE', (F, -11, 'bold'))
-+        self._glow_canvas(cv, 12, 62, 'FishSub 控制面板', (F, -30, 'bold'))
++        self._glow_canvas(cv, 12, 62, 'insideFM 控制面板', (F, -30, 'bold'))
 +
 +        # 快捷键提示（放在标题带下方，离开落日剪影，读起来清楚）
 +        lbl('%s 开/关本面板 · Ctrl+F1 拖拽布局 · 改动即时生效' % hot, 22, 162, '#ffd9a0', -13)
@@ -477,6 +560,24 @@ index 04ef703..4e081b3 100644
  
  # ---------------------------------------------------------------- 主程序
  class App:
+@@ -2554,7 +2830,7 @@ class App:
+         self.root = tk.Tk()
+         self.root.withdraw()
+         self.root.report_callback_exception = self._on_tk_error
+-        self.root.title('FishSub')
++        self.root.title('insideFM')
+         self.root.configure(bg='#1e1f22')
+         self.engine = Engine()
+         global OVERLAY
+@@ -2619,7 +2895,7 @@ class App:
+         self.toast('已重新探测 %d 个回环设备' % len(self.devices))
+ 
+     def toast(self, text=None):
+-        text = text or ('FishSub 已就位 · 设备 %s' % (self.engine.device or '探测中'))
++        text = text or ('insideFM 已就位 · 设备 %s' % (self.engine.device or '探测中'))
+         log('toast', text)
+         self.bars['radio'].set_lines([('', False), (text, True)],
+                                      time.monotonic() + 2.5)
 @@ -2660,6 +2936,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
@@ -496,6 +597,15 @@ index 04ef703..4e081b3 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
+@@ -2716,7 +3004,7 @@ class App:
+         """换声道用：开一个新的自己再退掉 —— 进程内重开回环流会崩，换进程最稳。"""
+         log('restart self', why)
+         env = dict(os.environ)
+-        env['FISHSUB_TAKEOVER'] = '1'
++        env['INSIDEFM_TAKEOVER'] = '1'
+         try:
+             subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE,
+                              env=env, creationflags=0x08000000)
 @@ -2760,14 +3048,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
@@ -535,3 +645,14 @@ index 04ef703..4e081b3 100644
          elif name in ('up', 'down'):
              conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
              save_conf(conf, ['size'])
+@@ -3728,8 +4029,8 @@ def main():
+     # CreateMutexW 会把名字当乱码，启动器 OpenExisting 就打不开。
+     kernel32.CreateMutexW.restype = ctypes.c_void_p
+     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+-    takeover = os.environ.get('FISHSUB_TAKEOVER') == '1'
+-    if kernel32.CreateMutexW(None, False, 'FishSub_SingleInstance'):
++    takeover = os.environ.get('INSIDEFM_TAKEOVER') == '1'
++    if kernel32.CreateMutexW(None, False, 'insideFM_SingleInstance'):
+         if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+             if not takeover:
+                 return
