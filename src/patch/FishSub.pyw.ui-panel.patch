@@ -1,5 +1,5 @@
 diff --git a/FishSub.pyw b/FishSub.pyw
-index 04ef703..2e7c4b8 100644
+index 04ef703..4e081b3 100644
 --- a/FishSub.pyw
 +++ b/FishSub.pyw
 @@ -410,7 +410,7 @@ DEFAULTS = dict(
@@ -51,7 +51,7 @@ index 04ef703..2e7c4b8 100644
  
  FOCUS = '#4c8bf5'
  LAUNCHER_EXE = os.path.join(HERE, 'FishSub启动器.exe')
-@@ -2447,102 +2480,252 @@ class ConfigScreen:
+@@ -2447,102 +2480,345 @@ class ConfigScreen:
              pass
  
  
@@ -63,6 +63,9 @@ index 04ef703..2e7c4b8 100644
 +    所有改动即时生效：滑条先改内存里的 conf 并重排字幕条，250ms 后落盘；
 +    窗口置顶，开着时前台是本进程，in_game() 不会把字幕条当成「切出游戏」收掉，
 +    所以能一边看屏幕上的字幕一边调。
++
++    视觉：Vice City 落日——顶部用 Canvas 逐线画紫→橙落日 + 太阳碟 + 棕榈剪影，
++    标题白字带粉/黄双层发光（偏移叠加，不用字体特效），底栏粉色实线。
 +    """
 +
      def __init__(self, app):
@@ -90,6 +93,88 @@ index 04ef703..2e7c4b8 100644
 +            self.app.root.after(120, focus_game)
 +        except Exception:                           # noqa: BLE001
 +            pass
++
++    # 虚拟画布内部宽度（窗口 760 - 两边 20 内边距 = 720）
++    W = 720
++
++    def _skyline(self, cv):
++        """顶部落日：紫→橙渐变 + 太阳碟 + 地平线棕榈剪影。逐线画，不依赖位图。"""
++        import math
++        W, H = self.W, 150
++        stops = [(0.00, (26, 10, 60)), (0.38, (88, 26, 102)), (0.62, (196, 52, 96)),
++                 (0.82, (240, 120, 70)), (1.00, (252, 176, 84))]
++
++        def lerp(a, b, t):
++            return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
++
++        def col(y):
++            t = y / max(1, H - 1)
++            for i in range(len(stops) - 1):
++                t0, c0 = stops[i]
++                t1, c1 = stops[i + 1]
++                if t0 <= t <= t1:
++                    return lerp(c0, c1, 0 if t1 == t0 else (t - t0) / (t1 - t0))
++            return stops[-1][1]
++
++        for y in range(H):
++            r, g, b = col(y)
++            cv.create_line(0, y, W, y, fill='#%02x%02x%02x' % (r, g, b), width=1)
++
++        # 太阳碟：右上，压在地平线（H-34）上，叠两条横纹做成复古落日
++        cx, cy, rr = 612, H - 34, 46
++        for i in range(rr, 0, -1):
++            cv.create_oval(cx - i, cy - i, cx + i, cy + 2 * i - 4,
++                           fill='#ffd27d' if i > rr * 0.6 else '#ffb35c', outline='')
++        for fx, fy in ((0.30, 0.12), (0.42, 0.30), (0.55, 0.46), (0.68, 0.60)):
++            yy = cy + int(rr * fx) - int(rr * 0.6)
++            cv.create_rectangle(cx - rr, yy, cx + rr, yy + max(2, int(rr * fy * 0.18)),
++                                fill='#c43460', outline='')
++        # 太阳辉光：两圈半透明感的同心弧（Canvas 无 alpha 时用近色顶替）
++        cv.create_oval(cx - rr - 14, cy - rr - 14, cx + rr + 14, cy + rr + 14,
++                       outline='#e07a6a', width=2)
++
++        # 顶部几颗星
++        for i in range(24):
++            sx = (i * 97 + 23) % W
++            sy = (i * 53 + 7) % 46
++            cv.create_oval(sx, sy, sx + 2, sy + 2, fill='#d9b8ff', outline='')
++
++        # 地平线 + 棕榈剪影（实色横条盖住太阳下半截）
++        hy = H - 34
++        sil = '#14081f'
++        cv.create_rectangle(0, hy, W, H, fill=sil, outline='')
++
++        def palm(bx, by, h, lean):
++            # 树干：带弧度的折线，越往上越细
++            for k in range(5):
++                t0, t1 = k / 5.0, (k + 1) / 5.0
++                x0 = bx + int(lean * t0 * t0)
++                y0 = by - int(h * t0)
++                x1 = bx + int(lean * t1 * t1)
++                y1 = by - int(h * t1)
++                cv.create_line(x0, y0, x1, y1, fill=sil, width=max(2, 5 - k))
++            tx, ty = bx + lean, by - h
++            # 树冠：6 片下垂的叶子（三点平滑曲线）
++            for ang in (-165, -128, -96, -62, -28, 8):
++                rad = math.radians(ang)
++                ln = 30 if abs(ang + 96) < 16 else 42
++                ex = tx + int(ln * math.cos(rad))
++                ey = ty + int(ln * 0.55 * math.sin(rad)) + 14
++                mx = tx + int(ln * 0.55 * math.cos(rad))
++                my = ty + int(ln * 0.18 * math.sin(rad)) - 4
++                cv.create_line(tx, ty, mx, my, ex, ey, fill=sil, width=3, smooth=True)
++
++        palm(70, H, 74, 14)
++        palm(W - 92, H, 88, -18)
++        palm(180, H, 52, 8)
++        palm(W - 210, H, 46, -6)
++
++    def _glow_canvas(self, cv, x, y, text, font, anchor='w'):
++        """在 Canvas 上画白字：深色投影 + 粉/橙错位垫底，近似霓虹发光（没有矩形底色）。"""
++        for dx, dy, col in ((3, 3, '#12051c'), (-2, 2, '#ff2e88'), (2, 1, '#ff8a3c'),
++                            (0, 3, '#ffd27d')):
++            cv.create_text(x + dx, y + dy, text=text, font=font, anchor=anchor, fill=col)
++        cv.create_text(x, y, text=text, font=font, anchor=anchor, fill='#ffffff')
  
      def show(self):
 -        if self.win is not None and self.win.winfo_exists():
@@ -104,7 +189,7 @@ index 04ef703..2e7c4b8 100644
 +        win = self.win = tk.Toplevel(app.root)
 +        win.title('FishSub 控制面板')
          win.attributes('-topmost', True)
-         win.configure(bg='#1e1f22')
+-        win.configure(bg='#1e1f22')
 -        win.geometry('720x430+120+120')
 -
 -        def row(text, y):
@@ -141,7 +226,8 @@ index 04ef703..2e7c4b8 100644
 -                           fg='#d8dee9', selectcolor='#2b2d31', activebackground='#1e1f22',
 -                           activeforeground='#ffffff', highlightthickness=0,
 -                           font=(conf['font'], -15)).place(x=140 + i * 88, y=174)
-+        win.geometry('840x640+80+70')
++        win.configure(bg='#1a0b26')
++        win.geometry('760x752+70+50')
 +        win.protocol('WM_DELETE_WINDOW', self.close)
 +        win.bind('<Escape>', lambda _e: self.close())
  
@@ -164,8 +250,8 @@ index 04ef703..2e7c4b8 100644
 -            for key in BAR_KEYS:
 -                conf['bars'][key]['on'] = bool(self.on_vars[key].get())
 +        hot = str(conf.get('panel_hotkey') or 'F11').strip().upper() or 'F11'
-+        top_bg, top_fg, dim = '#1e1f22', '#d8dee9', '#7f8a99'
-+        btn_bg = '#2b2d31'
++        top_bg, top_fg, dim = '#1a0b26', '#ffe9d6', '#c9a6c8'
++        btn_bg = '#33113f'
 +
 +        def save_soon():
 +            if self._save_job is not None:
@@ -184,12 +270,18 @@ index 04ef703..2e7c4b8 100644
 +            lb.place(x=x, y=y)
 +            return lb
 +
-+        # ---- 标题
-+        lbl('FishSub 控制面板', 22, 12, '#ffffff', -18)
-+        lbl('%s 开/关本面板 · Ctrl+F1 拖拽布局 · 改动即时生效' % hot, 22, 46, dim, -13)
++        # ---- 顶部落日标题带
++        cv = tk.Canvas(win, width=self.W, height=150, highlightthickness=0, bg='#1a0b26')
++        cv.place(x=20, y=8)
++        self._skyline(cv)
++        self._glow_canvas(cv, 14, 18, 'VICE CITY STYLE', (F, -11, 'bold'))
++        self._glow_canvas(cv, 12, 62, 'FishSub 控制面板', (F, -30, 'bold'))
++
++        # 快捷键提示（放在标题带下方，离开落日剪影，读起来清楚）
++        lbl('%s 开/关本面板 · Ctrl+F1 拖拽布局 · 改动即时生效' % hot, 22, 162, '#ffd9a0', -13)
 +
 +        # ---- 全局
-+        lbl('全局', 22, 84, dim, -13)
++        lbl('全局', 22, 194, '#ffb35c', -13)
 +        size_var = tk.IntVar(value=int(conf['size']))
 +        hold_var = tk.DoubleVar(value=float(conf['hold']))
 +        off_var = tk.IntVar(value=int(conf.get('offset_ms', 0)))
@@ -224,12 +316,13 @@ index 04ef703..2e7c4b8 100644
 +                     bg=top_bg, fg=top_fg, highlightthickness=0, length=230,
 +                     troughcolor=btn_bg, font=(F, -13), width=12).place(x=108, y=y)
 +
-+        scaler(108, '基础字号', size_var, 14, 72, 1, on_size)
-+        scaler(154, '停留（秒）', hold_var, 0.8, 8.0, 0.2, on_hold)
-+        scaler(200, '延迟（ms）', off_var, -2000, 2000, 50, on_off)
++        scaler(214, '基础字号', size_var, 14, 72, 1, on_size)
++        scaler(260, '停留（秒）', hold_var, 0.8, 8.0, 0.2, on_hold)
++        scaler(306, '延迟（ms）', off_var, -2000, 2000, 50, on_off)
++
 +
 +        # ---- 每条字幕
-+        lbl('每条字幕：开关 / 缩放 / 位置微调（每次 10 px）/ 归位', 22, 262, dim, -13)
++        lbl('每条字幕：开关 / 缩放 / 位置微调（每次 10 px）/ 归位', 22, 358, dim, -13)
 +        bars = getattr(app, 'bars', {}) or {}
 +        coord_lbls = {}
 +
@@ -257,7 +350,9 @@ index 04ef703..2e7c4b8 100644
 +            b.layout(auto=False)
 +            lb = coord_lbls.get(key)
 +            if lb is not None:
-+                try:
+                 try:
+-                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
+-                except (tk.TclError, ValueError):
 +                    lb.configure(text='%d, %d' % (int(c.get('x', x)), int(c.get('y', y))))
 +                except tk.TclError:
 +                    pass
@@ -276,9 +371,7 @@ index 04ef703..2e7c4b8 100644
 +            b.layout(auto=True)
 +            lb = coord_lbls.get(key)
 +            if lb is not None:
-                 try:
--                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
--                except (tk.TclError, ValueError):
++                try:
 +                    lb.configure(text='%d, %d' % (int(c.get('x', 0)), int(c.get('y', 0))))
 +                except tk.TclError:
                      pass
@@ -304,7 +397,7 @@ index 04ef703..2e7c4b8 100644
 -        win.protocol('WM_DELETE_WINDOW', _close_settings)
  
 +        for i, key in enumerate(BAR_KEYS):
-+            y = 294 + i * 56
++            y = 388 + i * 52
 +            on_var = tk.BooleanVar(value=bool(conf['bars'][key].get('on', True)))
 +
 +            def make_on(k, var):
@@ -348,11 +441,11 @@ index 04ef703..2e7c4b8 100644
 +                                               ('▲', 0, -10), ('▼', 0, 10))):
 +                tk.Button(win, text=txt, command=lambda k=key, a=dx, b=dy: nudge(k, a, b),
 +                          bg=btn_bg, fg=top_fg, relief='flat', font=(F, -13),
-+                          width=2, activebackground='#3a3f46').place(x=300 + j * 30, y=y + 6)
++                          width=2, activebackground='#4a1d5a').place(x=300 + j * 30, y=y + 6)
 +
 +            tk.Button(win, text='归位', command=lambda k=key: reset_bar(k),
 +                      bg=btn_bg, fg=top_fg, relief='flat', font=(F, -13),
-+                      width=5, activebackground='#3a3f46').place(x=424, y=y + 6)
++                      width=5, activebackground='#4a1d5a').place(x=424, y=y + 6)
 +
 +            lb = tk.Label(win, text='%d, %d' % (int(conf['bars'][key].get('x', 0)),
 +                                                int(conf['bars'][key].get('y', 0))),
@@ -360,7 +453,7 @@ index 04ef703..2e7c4b8 100644
 +            lb.place(x=478, y=y + 10)
 +            coord_lbls[key] = lb
 +
-+        # ---- 底部按钮
++        # ---- 底部：霓虹粉主按钮 + 描边条
 +        def _begin_config():
 +            self.close()
 +            app.begin_config()
@@ -369,21 +462,22 @@ index 04ef703..2e7c4b8 100644
 +            for k in BAR_KEYS:
 +                reset_bar(k)
 +
-+        tk.Button(win, text='拖拽布局（Ctrl+F1）', command=_begin_config, bg='#4c8bf5',
-+                  fg='white', relief='flat', font=(F, -15), width=17,
-+                  activebackground='#3a6fd0').place(x=22, y=592)
++        tk.Frame(win, height=3, bg='#ff2e88').place(x=20, y=668, width=self.W)
++        tk.Button(win, text='拖拽布局（Ctrl+F1）', command=_begin_config, bg='#ff2e88',
++                  fg='#ffffff', relief='flat', font=(F, -15, 'bold'), width=17,
++                  activebackground='#d61c6e').place(x=22, y=680)
 +        tk.Button(win, text='全部归位', command=_reset_all, bg=btn_bg, fg=top_fg,
 +                  relief='flat', font=(F, -15), width=9,
-+                  activebackground='#3a3f46').place(x=182, y=592)
++                  activebackground='#4a1d5a').place(x=182, y=680)
 +        tk.Button(win, text='关闭（Esc）', command=self.close, bg=btn_bg, fg=top_fg,
 +                  relief='flat', font=(F, -15), width=10,
-+                  activebackground='#3a3f46').place(x=286, y=592)
++                  activebackground='#4a1d5a').place(x=286, y=680)
 +        lbl('位置按主屏比例存储（xr / yr），换分辨率不会跑；面板开着时字幕保持可见',
-+            430, 598, '#6d7c90', -12)
++            22, 720, '#8a6a9a', -12)
  
  # ---------------------------------------------------------------- 主程序
  class App:
-@@ -2660,6 +2843,18 @@ class App:
+@@ -2660,6 +2936,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
  
@@ -402,7 +496,7 @@ index 04ef703..2e7c4b8 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
-@@ -2760,14 +2955,25 @@ class App:
+@@ -2760,14 +3048,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
                                    VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
@@ -432,7 +526,7 @@ index 04ef703..2e7c4b8 100644
              user32.TranslateMessage(ctypes.byref(msg))
              user32.DispatchMessageW(ctypes.byref(msg))
  
-@@ -2776,6 +2982,8 @@ class App:
+@@ -2776,6 +3075,8 @@ class App:
              open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
          elif name == 'f1':
              self.begin_config()
