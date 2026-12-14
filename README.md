@@ -87,8 +87,10 @@ Police 只服务警情面板，缺它不影响歌词与对白；没装时 `_pack
 ## 使用
 
 1. 安装完成、资源补齐后，用 VODKA 正常启动游戏。
-2. 字幕自动出现在屏幕上；`Ctrl+F1` 进入布局编辑（拖动 / 滚轮缩放 / Esc 结束）。
-3. 退出游戏，字幕进程自动结束。
+2. 字幕自动出现在屏幕上。
+3. 游戏里按 **F11** 呼出/收起控制面板（键位可改，见下）：每条字幕的开关、缩放、位置微调（◀ ▶ ▲ ▼ 每次 10 px）、归位，以及基础字号 / 停留 / 延迟，改完即时生效。
+4. `Ctrl+F1` 进入全屏拖拽布局（拖动 / 滚轮缩放 / Esc 结束），面板里也有按钮直达。
+5. 退出游戏，字幕进程自动结束。
 
 ## 配置
 
@@ -99,13 +101,18 @@ enabled = 1                    ; 0 = 关闭本模组
 subdir  = insideFM-local-zh    ; 载荷目录
 ```
 
-`vodka-win64\mods\insideFM-local-zh\config.json`（与上游一致，新增一项）：
+`vodka-win64\mods\insideFM-local-zh\config.json`（与上游一致，新增两项）：
 
 ```jsonc
 {
-  "unload_disabled": false   // true: 关掉的通道会卸载引擎资源，降内存；重开有数秒空窗
+  "unload_disabled": false,  // true: 关掉的通道会卸载引擎资源，降内存；重开有数秒空窗
+  "panel_hotkey": "F11"      // 控制面板热键：F1–F12 / 字母数字，可带 Ctrl、Alt、Shift，如 "Ctrl+F11"
 }
 ```
+
+`panel_hotkey` 解析不了时退回 `F11` 并在 `fishsub.log` 里记一条 `panel hotkey invalid`；
+热键被别的程序占用会记 `panel hotkey … FAILED`。热键在进程启动时注册，改完要重启游戏；
+面板里的选项（字号 / 缩放 / 位置等）都是即时生效、自动落盘的。
 
 ## 卸载
 

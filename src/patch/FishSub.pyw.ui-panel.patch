@@ -1,0 +1,443 @@
+diff --git a/FishSub.pyw b/FishSub.pyw
+index 04ef703..2e7c4b8 100644
+--- a/FishSub.pyw
++++ b/FishSub.pyw
+@@ -410,7 +410,7 @@ DEFAULTS = dict(
+     device='auto', auto_device=True, hold=2.4, font='Microsoft YaHei', color='#ffffff',
+     size=26, visible=True, offset_ms=0, music=True, caption=True, status=False,
+     game_only=True, game_process='larp,larpcity,vodka,lvegas,moxya,gta,gta6,scarlett,scarlettx,xvalkyrie,victory,darner,arclab,game_scarlett_master,america,americalauncher,americaluncher,rockstar,rockstargames,rockstarlauncher,rgl,vicecity,grandtheftauto', align='right',
+-    last_station='', unload_disabled=False,
++    last_station='', unload_disabled=False, panel_hotkey='F11',
+     bars={k: dict(x=0, y=0, w=BAR_WIDTH[k], scale=1.0, lines=BAR_LINES[k],
+                    on=True, placed=False, color='',
+                    align=('e' if k == 'music' else 'c'))
+@@ -422,6 +422,39 @@ VK = dict(f1=0x70, f2=0x71, up=0x26, down=0x28, left=0x25, right=0x27)
+ VK_MODS = dict(f1=MOD_CONTROL, f2=MOD_CONTROL,
+                up=MOD_CONTROL | MOD_ALT, down=MOD_CONTROL | MOD_ALT,
+                left=MOD_CONTROL | MOD_ALT, right=MOD_CONTROL | MOD_ALT)
++# 控制面板热键的 id（WM_HOTKEY 的 wParam），与上面 hash(name) 的 id 不冲突
++PANEL_HK_ID = 0x7E11
++
++
++def parse_hotkey(spec):
++    """把 'F11' / 'Ctrl+F11' / 'Alt+Shift+F8' / 'Ctrl+Shift+P' 解析成 (mods, vk)。
++
++    解析不了返回 None —— 调用方会退回默认 F11 或记一条日志，绝不抛异常。
++    """
++    parts = [x.strip().lower() for x in str(spec or '').split('+') if x.strip()]
++    if not parts:
++        return None
++    mods, vk = 0, None
++    fkeys = {'f%d' % i: 0x6F + i for i in range(1, 10)}
++    fkeys.update({'f10': 0x79, 'f11': 0x7A, 'f12': 0x7B})
++    for part in parts:
++        if part in ('ctrl', 'control'):
++            mods |= MOD_CONTROL
++        elif part == 'alt':
++            mods |= MOD_ALT
++        elif part == 'shift':
++            mods |= 0x0004
++        elif part in ('win', 'super'):
++            mods |= 0x0008
++        elif vk is None and part in fkeys:
++            vk = fkeys[part]
++        elif vk is None and len(part) == 1 and part.isalnum():
++            vk = ord(part.upper())
++        else:
++            return None
++    if vk is None:
++        return None
++    return mods, vk
+ 
+ FOCUS = '#4c8bf5'
+ LAUNCHER_EXE = os.path.join(HERE, 'FishSub启动器.exe')
+@@ -2447,102 +2480,252 @@ class ConfigScreen:
+             pass
+ 
+ 
+-# ---------------------------------------------------------------- 设置面板
++# ---------------------------------------------------------------- 控制面板
+ class Settings:
++    """游戏内控制面板：F11（config.json 的 panel_hotkey 可改）呼出 / 收起。
++
++    所有改动即时生效：滑条先改内存里的 conf 并重排字幕条，250ms 后落盘；
++    窗口置顶，开着时前台是本进程，in_game() 不会把字幕条当成「切出游戏」收掉，
++    所以能一边看屏幕上的字幕一边调。
++    """
++
+     def __init__(self, app):
+         self.app = app
+         self.win = None
++        self._save_job = None
++
++    def is_open(self):
++        return self.win is not None and self.win.winfo_exists()
++
++    def close(self):
++        if self._save_job is not None:
++            try:
++                self.win.after_cancel(self._save_job)
++            except Exception:                       # noqa: BLE001
++                pass
++            self._save_job = None
++        try:
++            if self.win is not None:
++                self.win.destroy()
++        except tk.TclError:
++            pass
++        self.win = None
++        try:                    # 焦点还给游戏，别让游戏失焦后字幕被 game_only 收掉
++            self.app.root.after(120, focus_game)
++        except Exception:                           # noqa: BLE001
++            pass
+ 
+     def show(self):
+-        if self.win is not None and self.win.winfo_exists():
++        if self.is_open():
+             self.win.lift()
+             self.win.focus_force()
+             return
+         app = self.app
+-        self.win = win = tk.Toplevel(app.root)
+-        win.title('FishSub 设置')
++        F = conf['font']
++        win = self.win = tk.Toplevel(app.root)
++        win.title('FishSub 控制面板')
+         win.attributes('-topmost', True)
+         win.configure(bg='#1e1f22')
+-        win.geometry('720x430+120+120')
+-
+-        def row(text, y):
+-            tk.Label(win, text=text, bg='#1e1f22', fg='#d8dee9',
+-                     font=(conf['font'], -17)).place(x=22, y=y)
+-
+-        devices = app.devices or [('auto', '自动（选有声音的那路）', 0, 0)]
+-        self.dev_map = {(d[1] + '  ' + d[0]): d[0] for d in devices}
+-        self.dev_map['自动（选有声音的那路）'] = 'auto'
+-        self.dev_var = tk.StringVar(value=app.device_label)
+-        row('音频设备', 18)
+-        ttk.Combobox(win, textvariable=self.dev_var, values=list(self.dev_map),
+-                     state='readonly', width=32).place(x=150, y=16)
+-
+-        row('停留（秒）', 62)
+-        self.hold_var = tk.DoubleVar(value=float(conf['hold']))
+-        tk.Scale(win, from_=0.8, to=8.0, resolution=0.2, orient='horizontal',
+-                 variable=self.hold_var, bg='#1e1f22', fg='#d8dee9',
+-                 highlightthickness=0, length=300, troughcolor='#2b2d31',
+-                 font=(conf['font'], -14)).place(x=150, y=54)
+-
+-        row('基础字号', 118)
+-        self.size_var = tk.IntVar(value=int(conf['size']))
+-        tk.Scale(win, from_=14, to=72, orient='horizontal', variable=self.size_var,
+-                 bg='#1e1f22', fg='#d8dee9', highlightthickness=0, length=300,
+-                 troughcolor='#2b2d31', font=(conf['font'], -14)).place(x=150, y=110)
+-
+-        row('显示哪几条', 176)
+-        self.on_vars = {}
+-        for i, key in enumerate(BAR_KEYS):
+-            var = tk.BooleanVar(value=bool(conf['bars'][key].get('on', True)))
+-            self.on_vars[key] = var
+-            tk.Checkbutton(win, text=BAR_TITLES[key], variable=var, bg='#1e1f22',
+-                           fg='#d8dee9', selectcolor='#2b2d31', activebackground='#1e1f22',
+-                           activeforeground='#ffffff', highlightthickness=0,
+-                           font=(conf['font'], -15)).place(x=140 + i * 88, y=174)
++        win.geometry('840x640+80+70')
++        win.protocol('WM_DELETE_WINDOW', self.close)
++        win.bind('<Escape>', lambda _e: self.close())
+ 
+-        row('每条大小', 222)
+-        self.scale_vars = {}
+-        for i, key in enumerate(BAR_KEYS):
+-            var = tk.DoubleVar(value=float(conf['bars'][key]['scale']))
+-            self.scale_vars[key] = var
+-            tk.Spinbox(win, from_=0.5, to=3.0, increment=0.1, width=4,
+-                       textvariable=var, font=(conf['font'], -14),
+-                       bg='#2b2d31', fg='#d8dee9', relief='flat',
+-                       buttonbackground='#2b2d31').place(x=140 + i * 92, y=220)
+-            tk.Label(win, text=BAR_TITLES[key], bg='#1e1f22', fg='#7f8a99',
+-                     font=(conf['font'], -12)).place(x=140 + i * 92, y=250)
+-
+-        def apply():
+-            conf['device'] = self.dev_map.get(self.dev_var.get(), 'auto')
+-            conf['hold'] = round(float(self.hold_var.get()), 1)
+-            conf['size'] = int(self.size_var.get())
+-            for key in BAR_KEYS:
+-                conf['bars'][key]['on'] = bool(self.on_vars[key].get())
++        hot = str(conf.get('panel_hotkey') or 'F11').strip().upper() or 'F11'
++        top_bg, top_fg, dim = '#1e1f22', '#d8dee9', '#7f8a99'
++        btn_bg = '#2b2d31'
++
++        def save_soon():
++            if self._save_job is not None:
++                try:
++                    win.after_cancel(self._save_job)
++                except Exception:                   # noqa: BLE001
++                    pass
++            self._save_job = win.after(250, lambda: save_conf(conf))
++
++        def screen_size():
++            return (max(1, int(app.root.winfo_screenwidth())),
++                    max(1, int(app.root.winfo_screenheight())))
++
++        def lbl(text, x, y, fg=top_fg, size=-14):
++            lb = tk.Label(win, text=text, bg=top_bg, fg=fg, font=(F, size))
++            lb.place(x=x, y=y)
++            return lb
++
++        # ---- 标题
++        lbl('FishSub 控制面板', 22, 12, '#ffffff', -18)
++        lbl('%s 开/关本面板 · Ctrl+F1 拖拽布局 · 改动即时生效' % hot, 22, 46, dim, -13)
++
++        # ---- 全局
++        lbl('全局', 22, 84, dim, -13)
++        size_var = tk.IntVar(value=int(conf['size']))
++        hold_var = tk.DoubleVar(value=float(conf['hold']))
++        off_var = tk.IntVar(value=int(conf.get('offset_ms', 0)))
++
++        def on_size(v):
++            try:
++                conf['size'] = max(14, min(72, int(round(float(v)))))
++            except Exception:                       # noqa: BLE001
++                return
++            for b in app.bars.values():
++                b.layout(auto=False)
++            save_soon()
++
++        def on_hold(v):
++            try:
++                conf['hold'] = round(float(v), 1)
++            except Exception:                       # noqa: BLE001
++                return
++            save_soon()
++
++        def on_off(v):
++            try:
++                conf['offset_ms'] = int(round(float(v)))
++            except Exception:                       # noqa: BLE001
++                return
++            save_soon()
++
++        def scaler(y, text, var, lo, hi, res, cb):
++            lbl(text, 22, y + 6)
++            tk.Scale(win, from_=lo, to=hi, resolution=res, orient='horizontal',
++                     variable=var, showvalue=True, command=cb,
++                     bg=top_bg, fg=top_fg, highlightthickness=0, length=230,
++                     troughcolor=btn_bg, font=(F, -13), width=12).place(x=108, y=y)
++
++        scaler(108, '基础字号', size_var, 14, 72, 1, on_size)
++        scaler(154, '停留（秒）', hold_var, 0.8, 8.0, 0.2, on_hold)
++        scaler(200, '延迟（ms）', off_var, -2000, 2000, 50, on_off)
++
++        # ---- 每条字幕
++        lbl('每条字幕：开关 / 缩放 / 位置微调（每次 10 px）/ 归位', 22, 262, dim, -13)
++        bars = getattr(app, 'bars', {}) or {}
++        coord_lbls = {}
++
++        def nudge(key, dx, dy):
++            b = bars.get(key)
++            if b is None:
++                return
++            c = conf['bars'][key]
++            sw, sh = screen_size()
++            try:
++                if c.get('norm') and 'xr' in c and 'yr' in c:
++                    x = int(round(float(c['xr']) * sw))
++                    y = int(round(float(c['yr']) * sh))
++                else:
++                    x = int(c.get('x', 0))
++                    y = int(c.get('y', 0))
++            except Exception:                       # noqa: BLE001
++                x, y = 0, 0
++            x = max(0, min(sw - 1, x + dx))
++            y = max(0, min(sh - 40, y + dy))
++            c['placed'] = True
++            c['x'], c['y'] = x, y
++            c['xr'], c['yr'] = x / float(sw), y / float(sh)
++            c['norm'] = 1
++            b.layout(auto=False)
++            lb = coord_lbls.get(key)
++            if lb is not None:
++                try:
++                    lb.configure(text='%d, %d' % (int(c.get('x', x)), int(c.get('y', y))))
++                except tk.TclError:
++                    pass
++            save_soon()
++
++        def reset_bar(key):
++            b = bars.get(key)
++            if b is None:
++                return
++            c = conf['bars'][key]
++            # place_default 算出的 x/y 只有在没有 xr/yr 时才会被 layout 采用
++            for kk in ('xr', 'yr'):
++                c.pop(kk, None)
++            c['norm'] = 0
++            c['placed'] = False
++            b.layout(auto=True)
++            lb = coord_lbls.get(key)
++            if lb is not None:
+                 try:
+-                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
+-                except (tk.TclError, ValueError):
++                    lb.configure(text='%d, %d' % (int(c.get('x', 0)), int(c.get('y', 0))))
++                except tk.TclError:
+                     pass
+             save_conf(conf)
+-            app.rebuild()
+-
+-        tk.Button(win, text='编辑布局（Ctrl+F1）', command=app.begin_config, bg='#4c8bf5',
+-                  fg='white', relief='flat', font=(conf['font'], -16),
+-                  width=14, activebackground='#3a6fd0').place(x=150, y=286)
+-        tk.Button(win, text='保存并应用', command=apply, bg='#2b2d31', fg='#d8dee9',
+-                  relief='flat', font=(conf['font'], -15), width=12).place(x=290, y=286)
+-        def _close_settings():
+-            win.destroy()
+-            self.win = None       # 别长期拿着已销毁 widget 的 Python 包装对象
+-        tk.Button(win, text='关闭', command=_close_settings, bg='#2b2d31', fg='#d8dee9',
+-                  relief='flat', font=(conf['font'], -15), width=7).place(x=414, y=286)
+-        tk.Label(win, text='Ctrl+F2 启动器   Ctrl+F1 编辑布局   Ctrl+Alt+↑↓ 字号',
+-                 bg='#1e1f22', fg='#7f8a99',
+-                 font=(conf['font'], -13)).place(x=22, y=344)
+-        tk.Label(win, text='编辑布局：拖条移动 · 滚轮等比缩放 · Esc 结束（自动保存）',
+-                 bg='#1e1f22', fg='#6d7c90',
+-                 font=(conf['font'], -13)).place(x=22, y=372)
+-        win.protocol('WM_DELETE_WINDOW', _close_settings)
+ 
++        for i, key in enumerate(BAR_KEYS):
++            y = 294 + i * 56
++            on_var = tk.BooleanVar(value=bool(conf['bars'][key].get('on', True)))
++
++            def make_on(k, var):
++                def cmd():
++                    conf['bars'][k]['on'] = bool(var.get())
++                    b = bars.get(k)
++                    if b is not None:
++                        b.cfg['on'] = bool(var.get())
++                        b.layout(auto=False)
++                    save_conf(conf)
++                return cmd
++
++            tk.Checkbutton(win, text=BAR_TITLES[key], variable=on_var,
++                           command=make_on(key, on_var), bg=top_bg, fg=top_fg,
++                           selectcolor=btn_bg, activebackground=top_bg,
++                           activeforeground='#ffffff', highlightthickness=0,
++                           font=(F, -15)).place(x=20, y=y)
++
++            sc_var = tk.DoubleVar(value=float(conf['bars'][key].get('scale', 1.0)))
++
++            def make_sc(k, var):
++                def cmd(_v=None):
++                    try:
++                        s = round(float(var.get()), 3)
++                    except Exception:               # noqa: BLE001
++                        return
++                    conf['bars'][k]['scale'] = s
++                    b = bars.get(k)
++                    if b is not None:
++                        b.cfg['scale'] = s
++                        b.layout(auto=False)
++                    save_soon()
++                return cmd
++
++            tk.Scale(win, from_=0.5, to=3.0, resolution=0.05, orient='horizontal',
++                     variable=sc_var, showvalue=True, command=make_sc(key, sc_var),
++                     bg=top_bg, fg=top_fg, highlightthickness=0, length=150,
++                     troughcolor=btn_bg, font=(F, -12), width=12).place(x=132, y=y + 4)
++
++            for j, (txt, dx, dy) in enumerate((('◀', -10, 0), ('▶', 10, 0),
++                                               ('▲', 0, -10), ('▼', 0, 10))):
++                tk.Button(win, text=txt, command=lambda k=key, a=dx, b=dy: nudge(k, a, b),
++                          bg=btn_bg, fg=top_fg, relief='flat', font=(F, -13),
++                          width=2, activebackground='#3a3f46').place(x=300 + j * 30, y=y + 6)
++
++            tk.Button(win, text='归位', command=lambda k=key: reset_bar(k),
++                      bg=btn_bg, fg=top_fg, relief='flat', font=(F, -13),
++                      width=5, activebackground='#3a3f46').place(x=424, y=y + 6)
++
++            lb = tk.Label(win, text='%d, %d' % (int(conf['bars'][key].get('x', 0)),
++                                                int(conf['bars'][key].get('y', 0))),
++                          bg=top_bg, fg=dim, font=(F, -12), anchor='w')
++            lb.place(x=478, y=y + 10)
++            coord_lbls[key] = lb
++
++        # ---- 底部按钮
++        def _begin_config():
++            self.close()
++            app.begin_config()
++
++        def _reset_all():
++            for k in BAR_KEYS:
++                reset_bar(k)
++
++        tk.Button(win, text='拖拽布局（Ctrl+F1）', command=_begin_config, bg='#4c8bf5',
++                  fg='white', relief='flat', font=(F, -15), width=17,
++                  activebackground='#3a6fd0').place(x=22, y=592)
++        tk.Button(win, text='全部归位', command=_reset_all, bg=btn_bg, fg=top_fg,
++                  relief='flat', font=(F, -15), width=9,
++                  activebackground='#3a3f46').place(x=182, y=592)
++        tk.Button(win, text='关闭（Esc）', command=self.close, bg=btn_bg, fg=top_fg,
++                  relief='flat', font=(F, -15), width=10,
++                  activebackground='#3a3f46').place(x=286, y=592)
++        lbl('位置按主屏比例存储（xr / yr），换分辨率不会跑；面板开着时字幕保持可见',
++            430, 598, '#6d7c90', -12)
+ 
+ # ---------------------------------------------------------------- 主程序
+ class App:
+@@ -2660,6 +2843,18 @@ class App:
+         for bar in self.bars.values():
+             bar.tick()
+ 
++    # ---- 控制面板（F11）
++    def toggle_panel(self):
++        s = getattr(self, 'settings', None)
++        if s is None:
++            return
++        if s.is_open():
++            s.close()
++            log('panel hide')
++        else:
++            s.show()
++            log('panel show')
++
+     # ---- 全屏配置
+     def begin_config(self):
+         if self.config_screen is not None:
+@@ -2760,14 +2955,25 @@ class App:
+                 continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
+             user32.RegisterHotKey(None, hash(name) & 0x7FFF,
+                                   VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
++        # 控制面板热键：默认 F11，config.json 的 panel_hotkey 可改成 "Ctrl+F11" 这类
++        hk_spec = str(conf.get('panel_hotkey') or 'F11').strip()
++        hk = parse_hotkey(hk_spec)
++        if hk:
++            _ok = user32.RegisterHotKey(None, PANEL_HK_ID, hk[0] | MOD_NOREPEAT, hk[1])
++            log('panel hotkey', hk_spec, 'ok' if _ok else 'FAILED (already taken?)')
++        else:
++            log('panel hotkey invalid', repr(hk_spec))
+         log('hotkeys', sorted(VK))
+         msg = ctypes.wintypes.MSG()
+         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+             if msg.message == WM_HOTKEY:
+-                for name, vk in VK.items():
+-                    if (hash(name) & 0x7FFF) == msg.wParam:
+-                        self.root.after(0, self.on_hotkey, name)
+-                        break
++                if msg.wParam == PANEL_HK_ID:
++                    self.root.after(0, self.on_hotkey, 'panel')
++                else:
++                    for name, vk in VK.items():
++                        if (hash(name) & 0x7FFF) == msg.wParam:
++                            self.root.after(0, self.on_hotkey, name)
++                            break
+             user32.TranslateMessage(ctypes.byref(msg))
+             user32.DispatchMessageW(ctypes.byref(msg))
+ 
+@@ -2776,6 +2982,8 @@ class App:
+             open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
+         elif name == 'f1':
+             self.begin_config()
++        elif name == 'panel':
++            self.toggle_panel()
+         elif name in ('up', 'down'):
+             conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
+             save_conf(conf, ['size'])
