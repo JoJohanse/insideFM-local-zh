@@ -1,5 +1,5 @@
 diff --git a/insideFM.py b/insideFM.py
-index 04ef703..8710001 100644
+index 04ef703..f159007 100644
 --- a/insideFM.py
 +++ b/insideFM.py
 @@ -1,5 +1,5 @@
@@ -18,7 +18,7 @@ index 04ef703..8710001 100644
  
  OVERLAY = None          # _overlay.Overlay 实例（运行态画字）
  BARS = {}               # key -> Bar
-@@ -410,7 +410,7 @@ DEFAULTS = dict(
+@@ -410,10 +410,10 @@ DEFAULTS = dict(
      device='auto', auto_device=True, hold=2.4, font='Microsoft YaHei', color='#ffffff',
      size=26, visible=True, offset_ms=0, music=True, caption=True, status=False,
      game_only=True, game_process='larp,larpcity,vodka,lvegas,moxya,gta,gta6,scarlett,scarlettx,xvalkyrie,victory,darner,arclab,game_scarlett_master,america,americalauncher,americaluncher,rockstar,rockstargames,rockstarlauncher,rgl,vicecity,grandtheftauto', align='right',
@@ -26,7 +26,11 @@ index 04ef703..8710001 100644
 +    last_station='', unload_disabled=False, panel_hotkey='F11',
      bars={k: dict(x=0, y=0, w=BAR_WIDTH[k], scale=1.0, lines=BAR_LINES[k],
                     on=True, placed=False, color='',
-                    align=('e' if k == 'music' else 'c'))
+-                   align=('e' if k == 'music' else 'c'))
++                   align=('e' if k in ('music', 'npc', 'policehud') else 'c'))
+           for k in BAR_KEYS})
+ 
+ MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY = 0x0001, 0x0002, 0x4000, 0x0312
 @@ -422,14 +422,47 @@ VK = dict(f1=0x70, f2=0x71, up=0x26, down=0x28, left=0x25, right=0x27)
  VK_MODS = dict(f1=MOD_CONTROL, f2=MOD_CONTROL,
                 up=MOD_CONTROL | MOD_ALT, down=MOD_CONTROL | MOD_ALT,
@@ -125,7 +129,33 @@ index 04ef703..8710001 100644
          # 切窗空窗（GetForegroundWindow 瞬时返回 0）也不收：日志 10:46:08 那次五条
          # 同时 hide、打印的前台却是启动器，上一轮探测抓到的多半就是空窗。
          mine = (not _FE['name']
-@@ -2426,7 +2459,7 @@ class ConfigScreen:
+@@ -1853,15 +1886,18 @@ class Bar:
+     def place_default(self, sw, sh):
+         s = self.s()
+         slot = {'music': 330, 'radio': 150, 'npc': 56, 'station': 305, 'policehud': 0}[self.key]
+-        if self.key == 'policehud':
+-            self.cfg['x'] = int((sw - self.w) // 2)        # 警情面板：顶部整条
+-        elif self.key == 'music':
+-            self.cfg['x'] = int(sw - self.w - 40 * s)      # 歌词贴右边
++        if self.key in ('music', 'npc', 'policehud'):
++            self.cfg['x'] = int(sw - self.w - 40 * s)      # 歌词 / 路人 / 警情：贴右边
+         else:
+-            self.cfg['x'] = int((sw - self.w) // 2)        # 电台 / 路人居中
+-        self.cfg['ax'] = (self.cfg['x'] + self.w) if self.key == 'music' \
++            self.cfg['x'] = int((sw - self.w) // 2)        # 电台 / 电台名居中
++        self.cfg['ax'] = (self.cfg['x'] + self.w) if self.key in ('music', 'npc', 'policehud') \
+             else (self.cfg['x'] + self.w // 2)
+-        self.cfg['y'] = int(46 * s) if self.key == 'policehud' else int(sh - self.h - slot * s)
++        if self.key == 'npc':
++            self.cfg['y'] = int((sh - self.h) // 2)        # 路人对话：画面中间右边
++        elif self.key == 'policehud':
++            self.cfg['y'] = int(sh * 0.14)                 # 警情面板：右边偏上，不压住对白
++        else:
++            self.cfg['y'] = int(sh - self.h - slot * s)
+ 
+     def _wrap_px(self, text, px, room, bold):
+         """按像素宽度折行：中文按字断，英文按词断（词太长才退化成按字断）。"""
+@@ -2426,7 +2462,7 @@ class ConfigScreen:
              self.win.attributes('-alpha', 0.72)
          except tk.TclError:
              pass
@@ -134,7 +164,7 @@ index 04ef703..8710001 100644
                   font=(conf['font'], -28, 'bold'), padx=18, pady=8).place(x=50, y=40)
          tk.Label(self.win, text=self.HINT, bg='#101a2a', fg='#9fb0c6',
                   font=(conf['font'], -17), padx=14, pady=6).place(x=50, y=100)
-@@ -2447,102 +2480,345 @@ class ConfigScreen:
+@@ -2447,102 +2483,345 @@ class ConfigScreen:
              pass
  
  
@@ -338,7 +368,9 @@ index 04ef703..8710001 100644
 +
 +        def save_soon():
 +            if self._save_job is not None:
-+                try:
+                 try:
+-                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
+-                except (tk.TclError, ValueError):
 +                    win.after_cancel(self._save_job)
 +                except Exception:                   # noqa: BLE001
 +                    pass
@@ -433,9 +465,7 @@ index 04ef703..8710001 100644
 +            b.layout(auto=False)
 +            lb = coord_lbls.get(key)
 +            if lb is not None:
-                 try:
--                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
--                except (tk.TclError, ValueError):
++                try:
 +                    lb.configure(text='%d, %d' % (int(c.get('x', x)), int(c.get('y', y))))
 +                except tk.TclError:
 +                    pass
@@ -560,7 +590,7 @@ index 04ef703..8710001 100644
  
  # ---------------------------------------------------------------- 主程序
  class App:
-@@ -2554,7 +2830,7 @@ class App:
+@@ -2554,7 +2833,7 @@ class App:
          self.root = tk.Tk()
          self.root.withdraw()
          self.root.report_callback_exception = self._on_tk_error
@@ -569,7 +599,7 @@ index 04ef703..8710001 100644
          self.root.configure(bg='#1e1f22')
          self.engine = Engine()
          global OVERLAY
-@@ -2619,7 +2895,7 @@ class App:
+@@ -2619,7 +2898,7 @@ class App:
          self.toast('已重新探测 %d 个回环设备' % len(self.devices))
  
      def toast(self, text=None):
@@ -578,7 +608,7 @@ index 04ef703..8710001 100644
          log('toast', text)
          self.bars['radio'].set_lines([('', False), (text, True)],
                                       time.monotonic() + 2.5)
-@@ -2660,6 +2936,18 @@ class App:
+@@ -2660,6 +2939,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
  
@@ -597,7 +627,7 @@ index 04ef703..8710001 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
-@@ -2716,7 +3004,7 @@ class App:
+@@ -2716,7 +3007,7 @@ class App:
          """换声道用：开一个新的自己再退掉 —— 进程内重开回环流会崩，换进程最稳。"""
          log('restart self', why)
          env = dict(os.environ)
@@ -606,7 +636,7 @@ index 04ef703..8710001 100644
          try:
              subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE,
                               env=env, creationflags=0x08000000)
-@@ -2760,14 +3048,25 @@ class App:
+@@ -2760,14 +3051,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
                                    VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
@@ -636,7 +666,7 @@ index 04ef703..8710001 100644
              user32.TranslateMessage(ctypes.byref(msg))
              user32.DispatchMessageW(ctypes.byref(msg))
  
-@@ -2776,6 +3075,8 @@ class App:
+@@ -2776,6 +3078,8 @@ class App:
              open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
          elif name == 'f1':
              self.begin_config()
@@ -645,7 +675,7 @@ index 04ef703..8710001 100644
          elif name in ('up', 'down'):
              conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
              save_conf(conf, ['size'])
-@@ -3728,8 +4029,8 @@ def main():
+@@ -3728,8 +4032,8 @@ def main():
      # CreateMutexW 会把名字当乱码，启动器 OpenExisting 就打不开。
      kernel32.CreateMutexW.restype = ctypes.c_void_p
      kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
