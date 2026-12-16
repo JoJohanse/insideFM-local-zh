@@ -1,5 +1,5 @@
 diff --git a/insideFM.py b/insideFM.py
-index 04ef703..f159007 100644
+index 04ef703..d515f74 100644
 --- a/insideFM.py
 +++ b/insideFM.py
 @@ -1,5 +1,5 @@
@@ -91,7 +91,102 @@ index 04ef703..f159007 100644
          now = time.monotonic()
          if now >= _LOG_NEXT_ROTATE[0]:
              _LOG_NEXT_ROTATE[0] = now + 30.0
-@@ -696,7 +729,7 @@ def focus_game():
+@@ -584,6 +617,46 @@ _RES_BAR_IDS = {
+ }
+ 
+ 
++def _active_states(path):
++    """读一份 resources 清单，返回 {id: enabled}；读不出来返回 None。"""
++    try:
++        with open(path, encoding='utf-8') as fh:
++            doc = json.load(fh)
++    except (OSError, ValueError):
++        return None
++    rows = doc.get('resources') if isinstance(doc, dict) else None
++    if not isinstance(rows, list) or not rows:
++        return None
++    states = {}
++    for row in rows:
++        if isinstance(row, dict):
++            rid = str(row.get('id') or '').strip().lower()
++            if rid:
++                states[rid] = bool(row.get('enabled', True))
++    return states
++
++
++def _write_active(doc):
++    """写 RES_ACTIVE：先写临时文件再替换，worker 可能正开着它读，不能原地截断。"""
++    text = json.dumps(doc, ensure_ascii=False, indent=1)
++    tmp = RES_ACTIVE + '.tmp'
++    with open(tmp, 'w', encoding='utf-8') as fh:
++        fh.write(text)
++    for _ in range(5):
++        try:
++            os.replace(tmp, RES_ACTIVE)
++            return
++        except OSError:
++            time.sleep(0.1)
++    try:
++        os.remove(tmp)
++    except OSError:
++        pass
++    # 替换被占用（别的进程正拿着旧文件）时退回原地覆盖，至少让内容更新
++    with open(RES_ACTIVE, 'w', encoding='utf-8') as fh:
++        fh.write(text)
++
++
+ def active_resources_path(cfg=None):
+     """生成按通道开关裁剪过的 resources 清单，返回给 worker 用的路径。
+ 
+@@ -602,16 +675,17 @@ def active_resources_path(cfg=None):
+         if not isinstance(rows, list) or not rows:
+             return RES_DIR
+         bars = cfg.get('bars') or {}
+-        changed = False
+         # 上游要求至少启用 1 个资源，全关会让 worker 直接报错退出。
+         # 真把四条全关了就保住第一条，宁可多认一路也别把引擎弄死。
++        # desired = 原版 resources.json 的 enabled 且 配置里对应条的开关 on。
+         wants = {}
+         for row in rows:
+             if isinstance(row, dict):
+                 rid = str(row.get('id') or '').strip().lower()
+                 keys = _RES_BAR_IDS.get(rid)
+                 if keys:
+-                    wants[rid] = all(bool((bars.get(k) or {}).get('on', True)) for k in keys)
++                    wants[rid] = bool(row.get('enabled', True)) and \
++                        all(bool((bars.get(k) or {}).get('on', True)) for k in keys)
+         if wants and not any(wants.values()):
+             first = next(iter(wants))
+             log('resources filter: all channels off, keeping', first)
+@@ -623,13 +697,21 @@ def active_resources_path(cfg=None):
+             want = wants.get(rid)
+             if want is None:
+                 continue
+-            if row.get('enabled', True) != want:
+-                row['enabled'] = want
+-                changed = True
+-        if not changed and os.path.isfile(RES_ACTIVE):
++            row['enabled'] = bool(want)
++        # 不能靠"这次循环有没有改动 row"判断要不要写盘：rows 每次都是从原版
++        # resources.json 读的，原版里通道一直是 true，这样算永远"没变"，
++        # 磁盘上那份旧的 active.json 就再也不会被更新（警情字幕曾因此消失）。
++        # 真正要比的是：现有 active.json 里各通道的 enabled 和 wants 是否一致。
++        cur = _active_states(RES_ACTIVE)
++        want_states = {}
++        for row in rows:
++            if isinstance(row, dict):
++                rid = str(row.get('id') or '').strip().lower()
++                if rid:
++                    want_states[rid] = bool(row.get('enabled', True))
++        if cur == want_states:
+             return RES_ACTIVE
+-        with open(RES_ACTIVE, 'w', encoding='utf-8') as fh:
+-            json.dump(doc, fh, ensure_ascii=False, indent=1)
++        _write_active(doc)
+         log('resources filtered', 'path', os.path.basename(RES_ACTIVE))
+         return RES_ACTIVE
+     except Exception as exc:
+@@ -696,7 +778,7 @@ def focus_game():
  
      Ctrl+F1 的布局遮罩是全屏 topmost，关掉它时 Windows 会把激活权交给 z 序里的
      下一个 topmost 窗口 —— 也就是常驻置顶的启动器。焦点落到启动器上，in_game()
@@ -100,7 +195,7 @@ index 04ef703..f159007 100644
      """
      hwnd = int(_FE.get('hwnd') or 0)
      if not hwnd:
-@@ -728,8 +761,8 @@ _UI_PROCESS = frozenset((
+@@ -728,8 +810,8 @@ _UI_PROCESS = frozenset((
  ))
  
  # 自家窗口：启动器面板 / 布局遮罩 / 字幕层。它们抢到前台不代表玩家离开了游戏。
@@ -111,7 +206,7 @@ index 04ef703..f159007 100644
  # Windows 11 的 shell 子进程会莫名其妙地拿到前台（搜索框浮层、开始菜单预加载、
  # 输入法宿主），它们不画任何东西，但 GetForegroundWindow 会返回它们：
  # 日志里 searchhost.exe 一个人就占了 98 次 not in game，每次五条字幕一起收掉。
-@@ -756,7 +789,7 @@ _GAME_TITLE_RE = re.compile(
+@@ -756,7 +838,7 @@ _GAME_TITLE_RE = re.compile(
  def _game_title_hit(title, games):
      """标题里出现整词的 Grand Theft Auto / GTA V / Vice City 才当作在游戏里。
  
@@ -120,7 +215,7 @@ index 04ef703..f159007 100644
      'gta' 一命中就把聊天窗口当成游戏，字幕会一直压在别的软件上。
      """
      t = (title or '').lower()
-@@ -787,7 +820,7 @@ def in_game():
+@@ -787,7 +869,7 @@ def in_game():
          ttl = front_title()
          # 前台是自家窗口时，保留上一次的判定：Ctrl+F1 关掉布局面板后焦点会落到
          # 置顶的启动器上，以前这里一律判 False —— 五条字幕同一秒全 hide，而且
@@ -129,7 +224,7 @@ index 04ef703..f159007 100644
          # 切窗空窗（GetForegroundWindow 瞬时返回 0）也不收：日志 10:46:08 那次五条
          # 同时 hide、打印的前台却是启动器，上一轮探测抓到的多半就是空窗。
          mine = (not _FE['name']
-@@ -1853,15 +1886,18 @@ class Bar:
+@@ -1853,15 +1935,18 @@ class Bar:
      def place_default(self, sw, sh):
          s = self.s()
          slot = {'music': 330, 'radio': 150, 'npc': 56, 'station': 305, 'policehud': 0}[self.key]
@@ -155,7 +250,7 @@ index 04ef703..f159007 100644
  
      def _wrap_px(self, text, px, room, bold):
          """按像素宽度折行：中文按字断，英文按词断（词太长才退化成按字断）。"""
-@@ -2426,7 +2462,7 @@ class ConfigScreen:
+@@ -2426,7 +2511,7 @@ class ConfigScreen:
              self.win.attributes('-alpha', 0.72)
          except tk.TclError:
              pass
@@ -164,7 +259,7 @@ index 04ef703..f159007 100644
                   font=(conf['font'], -28, 'bold'), padx=18, pady=8).place(x=50, y=40)
          tk.Label(self.win, text=self.HINT, bg='#101a2a', fg='#9fb0c6',
                   font=(conf['font'], -17), padx=14, pady=6).place(x=50, y=100)
-@@ -2447,102 +2483,345 @@ class ConfigScreen:
+@@ -2447,102 +2532,345 @@ class ConfigScreen:
              pass
  
  
@@ -368,9 +463,7 @@ index 04ef703..f159007 100644
 +
 +        def save_soon():
 +            if self._save_job is not None:
-                 try:
--                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
--                except (tk.TclError, ValueError):
++                try:
 +                    win.after_cancel(self._save_job)
 +                except Exception:                   # noqa: BLE001
 +                    pass
@@ -465,7 +558,9 @@ index 04ef703..f159007 100644
 +            b.layout(auto=False)
 +            lb = coord_lbls.get(key)
 +            if lb is not None:
-+                try:
+                 try:
+-                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
+-                except (tk.TclError, ValueError):
 +                    lb.configure(text='%d, %d' % (int(c.get('x', x)), int(c.get('y', y))))
 +                except tk.TclError:
 +                    pass
@@ -590,7 +685,7 @@ index 04ef703..f159007 100644
  
  # ---------------------------------------------------------------- 主程序
  class App:
-@@ -2554,7 +2833,7 @@ class App:
+@@ -2554,7 +2882,7 @@ class App:
          self.root = tk.Tk()
          self.root.withdraw()
          self.root.report_callback_exception = self._on_tk_error
@@ -599,7 +694,7 @@ index 04ef703..f159007 100644
          self.root.configure(bg='#1e1f22')
          self.engine = Engine()
          global OVERLAY
-@@ -2619,7 +2898,7 @@ class App:
+@@ -2619,7 +2947,7 @@ class App:
          self.toast('已重新探测 %d 个回环设备' % len(self.devices))
  
      def toast(self, text=None):
@@ -608,7 +703,7 @@ index 04ef703..f159007 100644
          log('toast', text)
          self.bars['radio'].set_lines([('', False), (text, True)],
                                       time.monotonic() + 2.5)
-@@ -2660,6 +2939,18 @@ class App:
+@@ -2660,6 +2988,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
  
@@ -627,7 +722,7 @@ index 04ef703..f159007 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
-@@ -2716,7 +3007,7 @@ class App:
+@@ -2716,7 +3056,7 @@ class App:
          """换声道用：开一个新的自己再退掉 —— 进程内重开回环流会崩，换进程最稳。"""
          log('restart self', why)
          env = dict(os.environ)
@@ -636,7 +731,7 @@ index 04ef703..f159007 100644
          try:
              subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE,
                               env=env, creationflags=0x08000000)
-@@ -2760,14 +3051,25 @@ class App:
+@@ -2760,14 +3100,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
                                    VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
@@ -666,7 +761,7 @@ index 04ef703..f159007 100644
              user32.TranslateMessage(ctypes.byref(msg))
              user32.DispatchMessageW(ctypes.byref(msg))
  
-@@ -2776,6 +3078,8 @@ class App:
+@@ -2776,6 +3127,8 @@ class App:
              open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
          elif name == 'f1':
              self.begin_config()
@@ -675,7 +770,22 @@ index 04ef703..f159007 100644
          elif name in ('up', 'down'):
              conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
              save_conf(conf, ['size'])
-@@ -3728,8 +4032,8 @@ def main():
+@@ -3612,6 +3965,14 @@ class App:
+         if abs(m - self._conf_mtime) < 0.001:
+             return
+         self._conf_mtime = m
++        # 面板上的通道开关（Settings 的 on 勾选框）走的是 save_conf(conf) 自己写盘，
++        # 会被下面"自己刚写的"短路直接 return 掉 —— 资源清单必须在这里先重算，
++        # 否则关掉/打开警情条后 active.json 一直停在旧状态，worker 也就不会重读。
++        # 用刚读到的磁盘配置算，别用内存里那份（可能是旧的）。
++        try:
++            active_resources_path(load_conf())
++        except Exception as exc:
++            log('resources refresh failed', repr(exc)[:100])
+         if abs(m - _CONF_WRITTEN[0]) < 0.02:
+             # 是咱们自己刚写的（电台名、显隐这类），别为了它重排所有条：
+             # 重排会清掉正在显示的字，屏幕上就是一下黑一下亮。
+@@ -3728,8 +4089,8 @@ def main():
      # CreateMutexW 会把名字当乱码，启动器 OpenExisting 就打不开。
      kernel32.CreateMutexW.restype = ctypes.c_void_p
      kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
