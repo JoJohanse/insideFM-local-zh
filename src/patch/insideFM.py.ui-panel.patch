@@ -1,5 +1,5 @@
 diff --git a/insideFM.py b/insideFM.py
-index 04ef703..1ddbe95 100644
+index 04ef703..f6d67a7 100644
 --- a/insideFM.py
 +++ b/insideFM.py
 @@ -1,5 +1,5 @@
@@ -403,7 +403,7 @@ index 04ef703..1ddbe95 100644
                   font=(conf['font'], -28, 'bold'), padx=18, pady=8).place(x=50, y=40)
          tk.Label(self.win, text=self.HINT, bg='#101a2a', fg='#9fb0c6',
                   font=(conf['font'], -17), padx=14, pady=6).place(x=50, y=100)
-@@ -2447,102 +2640,671 @@ class ConfigScreen:
+@@ -2447,102 +2640,673 @@ class ConfigScreen:
              pass
  
  
@@ -1143,10 +1143,12 @@ index 04ef703..1ddbe95 100644
 +                        retry.place_forget()
 +                except tk.TclError:
 +                    pass
-+        # 总字幕开关（caption / music）全关时给橙色警示
++        # 总字幕开关（caption / music）任一关闭就给橙色警示：
++        # caption 是 radio/npc/police 的总开关，music 是歌词的总开关，
++        # 两者都要看 —— 关掉任意一个，对应的事件开关就出不了字幕。
 +        if self._ev_warn is not None:
 +            try:
-+                if not conf.get('caption', True) and not conf.get('music', True):
++                if not conf.get('caption', True) or not conf.get('music', True):
 +                    self._ev_warn.place(x=self.W + 20, y=352, anchor='ne')
 +                else:
 +                    self._ev_warn.place_forget()
@@ -1155,7 +1157,7 @@ index 04ef703..1ddbe95 100644
  
  # ---------------------------------------------------------------- 主程序
  class App:
-@@ -2554,7 +3316,7 @@ class App:
+@@ -2554,7 +3318,7 @@ class App:
          self.root = tk.Tk()
          self.root.withdraw()
          self.root.report_callback_exception = self._on_tk_error
@@ -1164,7 +1166,7 @@ index 04ef703..1ddbe95 100644
          self.root.configure(bg='#1e1f22')
          self.engine = Engine()
          global OVERLAY
-@@ -2580,6 +3342,13 @@ class App:
+@@ -2580,6 +3344,13 @@ class App:
          self._eng_restart_at = 0.0               # 上次自动重启 worker 的时间
          self._police_keep = {}
          self._hud_beat = 0.0
@@ -1178,7 +1180,7 @@ index 04ef703..1ddbe95 100644
          self.engine.start(self.auto_device())
          for bar in self.bars.values():
              bar.win.bind('<Button-3>', lambda _e: self.menu())
-@@ -2619,7 +3388,7 @@ class App:
+@@ -2619,7 +3390,7 @@ class App:
          self.toast('已重新探测 %d 个回环设备' % len(self.devices))
  
      def toast(self, text=None):
@@ -1187,7 +1189,7 @@ index 04ef703..1ddbe95 100644
          log('toast', text)
          self.bars['radio'].set_lines([('', False), (text, True)],
                                       time.monotonic() + 2.5)
-@@ -2660,6 +3429,18 @@ class App:
+@@ -2660,6 +3431,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
  
@@ -1206,7 +1208,7 @@ index 04ef703..1ddbe95 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
-@@ -2716,7 +3497,7 @@ class App:
+@@ -2716,7 +3499,7 @@ class App:
          """换声道用：开一个新的自己再退掉 —— 进程内重开回环流会崩，换进程最稳。"""
          log('restart self', why)
          env = dict(os.environ)
@@ -1215,7 +1217,7 @@ index 04ef703..1ddbe95 100644
          try:
              subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE,
                               env=env, creationflags=0x08000000)
-@@ -2760,14 +3541,25 @@ class App:
+@@ -2760,14 +3543,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
                                    VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
@@ -1245,7 +1247,7 @@ index 04ef703..1ddbe95 100644
              user32.TranslateMessage(ctypes.byref(msg))
              user32.DispatchMessageW(ctypes.byref(msg))
  
-@@ -2776,6 +3568,8 @@ class App:
+@@ -2776,6 +3570,8 @@ class App:
              open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
          elif name == 'f1':
              self.begin_config()
@@ -1254,7 +1256,7 @@ index 04ef703..1ddbe95 100644
          elif name in ('up', 'down'):
              conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
              save_conf(conf, ['size'])
-@@ -3548,6 +4342,40 @@ class App:
+@@ -3548,6 +4344,40 @@ class App:
                      log('engine error', str(ev)[:160])
                  elif kind == 'ready':
                      log('engine ready', str(ev)[:140])
@@ -1295,7 +1297,7 @@ index 04ef703..1ddbe95 100644
                  else:
                      self.seen = getattr(self, 'seen', {})
                      if kind in ('credit', 'loopback'):
-@@ -3612,6 +4440,14 @@ class App:
+@@ -3612,6 +4442,14 @@ class App:
          if abs(m - self._conf_mtime) < 0.001:
              return
          self._conf_mtime = m
@@ -1310,7 +1312,7 @@ index 04ef703..1ddbe95 100644
          if abs(m - _CONF_WRITTEN[0]) < 0.02:
              # 是咱们自己刚写的（电台名、显隐这类），别为了它重排所有条：
              # 重排会清掉正在显示的字，屏幕上就是一下黑一下亮。
-@@ -3691,6 +4527,8 @@ class App:
+@@ -3691,6 +4529,8 @@ class App:
              self.reload_conf_if_changed()
          except Exception as exc:
              log('conf reload failed', repr(exc))
@@ -1319,7 +1321,7 @@ index 04ef703..1ddbe95 100644
          try:
              self._watch_engine()
          except Exception as exc:
-@@ -3728,8 +4566,8 @@ def main():
+@@ -3728,8 +4568,8 @@ def main():
      # CreateMutexW 会把名字当乱码，启动器 OpenExisting 就打不开。
      kernel32.CreateMutexW.restype = ctypes.c_void_p
      kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
