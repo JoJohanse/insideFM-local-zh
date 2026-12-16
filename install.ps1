@@ -157,9 +157,20 @@ if (Test-Path -LiteralPath $PatchDir) {
     # several patches in alphabetical order.
     $stem = $p.Name -replace '\.patch$', ''
     $target = $null
-    foreach ($f in Get-ChildItem -LiteralPath $Payload -File) {
+    # Root files first (that is where the overlay's own sources live), then a
+    # recursive sweep so nested upstream files can be patched too
+    # (veyra_worker.py -> app/gamesub/veyra_worker.py).
+    $candidates = @(Get-ChildItem -LiteralPath $Payload -File)
+    foreach ($f in $candidates) {
       if ($stem -eq $f.Name -or $stem.StartsWith($f.Name + '.')) {
         if (-not $target -or $f.Name.Length -gt $target.Length) { $target = $f.Name }
+      }
+    }
+    if (-not $target) {
+      foreach ($f in Get-ChildItem -LiteralPath $Payload -File -Recurse -ErrorAction SilentlyContinue) {
+        if ($stem -eq $f.Name -or $stem.StartsWith($f.Name + '.')) {
+          if (-not $target -or $f.Name.Length -gt $target.Length) { $target = $f.Name }
+        }
       }
     }
     if (-not $target) { Write-Log "patch target missing: $stem"; continue }

@@ -1,0 +1,29 @@
+diff --git a/app/gamesub/veyra_worker.py b/app/gamesub/veyra_worker.py
+index 47ecdfb..ae6a4f5 100644
+--- a/app/gamesub/veyra_worker.py
++++ b/app/gamesub/veyra_worker.py
+@@ -671,6 +671,7 @@ def _serve_resources(resources, fd, manifest=None, language='zh-Hans', path_issu
+                 stream.publish(engine, now_us)
+                 channel_issues = []
+                 loaded = loading = 0
++                loaded_channels, loading_channels = [], []
+                 for channel in engine.channels:
+                     opened = channel.ready.is_set()
+                     issue = channel.error
+@@ -681,9 +682,15 @@ def _serve_resources(resources, fd, manifest=None, language='zh-Hans', path_issu
+                             _write('resource_error', **channel_issues[-1])
+                     elif opened:
+                         loaded += 1
++                        loaded_channels.append(channel.resource.id)
+                     else:
+                         loading += 1
+-                status = dict(loaded=loaded, loading=loading, issues=path_issues + channel_issues)
++                        loading_channels.append(channel.resource.id)
++                # loaded_channels / loading_channels 是给面板的单通道明细：聚合计数
++                # 只能说明「几路好了」，没法判断某一路（警情）好没好。原字段名与
++                # 含义都不动，只追加这两个列表。
++                status = dict(loaded=loaded, loading=loading, issues=path_issues + channel_issues,
++                              loaded_channels=loaded_channels, loading_channels=loading_channels)
+                 if not (loaded or loading):
+                     _write('error', message='All recognition resources failed to load or query', issues=status['issues'])
+                     return 1
