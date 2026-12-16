@@ -1,5 +1,5 @@
 diff --git a/insideFM.py b/insideFM.py
-index 04ef703..f6d67a7 100644
+index 104dc32..69334b7 100644
 --- a/insideFM.py
 +++ b/insideFM.py
 @@ -1,5 +1,5 @@
@@ -109,7 +109,7 @@ index 04ef703..f6d67a7 100644
          now = time.monotonic()
          if now >= _LOG_NEXT_ROTATE[0]:
              _LOG_NEXT_ROTATE[0] = now + 30.0
-@@ -583,35 +627,166 @@ _RES_BAR_IDS = {
+@@ -583,35 +627,174 @@ _RES_BAR_IDS = {
      'police_radio_supplement': ('policehud',),
  }
  
@@ -204,10 +204,11 @@ index 04ef703..f6d67a7 100644
 +    几种写法，配置里都归 'police'）。
 +
 +    ⚠ 引擎粒度限制：ready 里带的 channels 只表示「清单校验通过」，不代表
-+    索引数据已经加载完。真正「加载完」只能靠 resource_status 的聚合 loaded
-+    数推断，没法精确到单个通道 —— 所以这里用 loaded >= len(ready_set) 近似。
-+    如果以后引擎在 resource_status 里带上 loaded_channels / loading_channels
-+    （可选增强），就走精确判定；两种形态都兼容。
++    索引数据已经加载完。旧版引擎只在 resource_status 里给聚合 loaded 计数，
++    只能拿 loaded >= len(ready_set) 近似，一路慢/一路失败就会把别的通道永远
++    按在「加载中」。现在的引擎会在 resource_status 里额外带
++    loaded_channels / loading_channels（per-channel 明细），有明细就精确判，
++    没有就退回旧的聚合近似 —— 两种形态都兼容。
 +    """
 +    ids = [res_id] if isinstance(res_id, str) else \
 +        [str(x).strip().lower() for x in (res_id or ())]
@@ -226,8 +227,15 @@ index 04ef703..f6d67a7 100644
 +    ready = set(str(x).strip().lower() for x in (ready_set or ()))
 +    if loaded_set is not None:
 +        # 引擎给了 per-channel 明细：直接按明细判，不用猜。
-+        if any(i in set(loaded_set) for i in ids):
++        # 上游 id 大小写不统一（police_unified / POLICE_UNIFIED 都见过），
++        # 两边一律归一化后再比，别让大小写把「已加载」判成「加载中」。
++        # 一组 id 里只要有一个已加载就算就绪（police* 四个 id 同属警情）。
++        loaded = set(_ev_channel_ids(loaded_set))
++        if any(i in loaded for i in ids):
 +            return 'ready'
++        # 明细里没有它：要么还在 loading_channels 里，要么引擎压根没加载这个
++        # id（清单里没有 / 失败但还没报 resource_error）。两种都只能算「加载中」，
++        # 失败的情况由上面的 errors / issues 先拦掉了。
 +        return 'loading'
 +    if not any(i in ready for i in ids):
 +        return 'loading'
@@ -242,16 +250,16 @@ index 04ef703..f6d67a7 100644
  def active_resources_path(cfg=None):
 -    """生成按通道开关裁剪过的 resources 清单，返回给 worker 用的路径。
 +    """生成按事件开关裁剪过的 resources 清单，返回给 worker 用的路径。
++
++    永远返回 resources.active.json：worker 只监控这一份，改它才可能热生效。
++    旧实现里 unload_disabled=False 时直接 return 原版 resources.json，worker
++    盯着原版、我们改 active.json 就永远不会被读到 —— 事件开关点了不生效。
++    现在 unload_disabled 彻底废弃（读时忽略，DEFAULTS 里留着只为兼容旧 config）。
  
 -    unload_disabled 默认关：打开后，关掉的条对应资源会被标 enabled=false，
 -    worker 就不 mmap 它的索引（警情库 5GB，关掉能省几百 MB）。原版
 -    resources.json 绝不改写；生成失败一律回退到原路径，宁可多占内存也不能
 -    起不来。worker 每秒查一次 mtime，配置热重载时本函数会按需重写。
-+    永远返回 resources.active.json：worker 只监控这一份，改它才可能热生效。
-+    旧实现里 unload_disabled=False 时直接 return 原版 resources.json，worker
-+    盯着原版、我们改 active.json 就永远不会被读到 —— 事件开关点了不生效。
-+    现在 unload_disabled 彻底废弃（读时忽略，DEFAULTS 里留着只为兼容旧 config）。
-+
 +    关掉的通道标 enabled=false，worker 就不 mmap 它的索引（警情库约 2GB，
 +    关掉能省几百 MB）。原版 resources.json 绝不改写；生成失败一律回退到原
 +    路径，宁可多占内存也不能起不来。worker 每秒查一次 mtime，配置热重载时
@@ -288,7 +296,7 @@ index 04ef703..f6d67a7 100644
          if wants and not any(wants.values()):
              first = next(iter(wants))
              log('resources filter: all channels off, keeping', first)
-@@ -623,13 +798,21 @@ def active_resources_path(cfg=None):
+@@ -623,13 +806,21 @@ def active_resources_path(cfg=None):
              want = wants.get(rid)
              if want is None:
                  continue
@@ -316,7 +324,7 @@ index 04ef703..f6d67a7 100644
          log('resources filtered', 'path', os.path.basename(RES_ACTIVE))
          return RES_ACTIVE
      except Exception as exc:
-@@ -696,7 +879,7 @@ def focus_game():
+@@ -696,7 +887,7 @@ def focus_game():
  
      Ctrl+F1 的布局遮罩是全屏 topmost，关掉它时 Windows 会把激活权交给 z 序里的
      下一个 topmost 窗口 —— 也就是常驻置顶的启动器。焦点落到启动器上，in_game()
@@ -325,7 +333,7 @@ index 04ef703..f6d67a7 100644
      """
      hwnd = int(_FE.get('hwnd') or 0)
      if not hwnd:
-@@ -728,8 +911,8 @@ _UI_PROCESS = frozenset((
+@@ -728,8 +919,8 @@ _UI_PROCESS = frozenset((
  ))
  
  # 自家窗口：启动器面板 / 布局遮罩 / 字幕层。它们抢到前台不代表玩家离开了游戏。
@@ -336,7 +344,7 @@ index 04ef703..f6d67a7 100644
  # Windows 11 的 shell 子进程会莫名其妙地拿到前台（搜索框浮层、开始菜单预加载、
  # 输入法宿主），它们不画任何东西，但 GetForegroundWindow 会返回它们：
  # 日志里 searchhost.exe 一个人就占了 98 次 not in game，每次五条字幕一起收掉。
-@@ -756,7 +939,7 @@ _GAME_TITLE_RE = re.compile(
+@@ -756,7 +947,7 @@ _GAME_TITLE_RE = re.compile(
  def _game_title_hit(title, games):
      """标题里出现整词的 Grand Theft Auto / GTA V / Vice City 才当作在游戏里。
  
@@ -345,7 +353,7 @@ index 04ef703..f6d67a7 100644
      'gta' 一命中就把聊天窗口当成游戏，字幕会一直压在别的软件上。
      """
      t = (title or '').lower()
-@@ -787,7 +970,7 @@ def in_game():
+@@ -787,7 +978,7 @@ def in_game():
          ttl = front_title()
          # 前台是自家窗口时，保留上一次的判定：Ctrl+F1 关掉布局面板后焦点会落到
          # 置顶的启动器上，以前这里一律判 False —— 五条字幕同一秒全 hide，而且
@@ -354,21 +362,40 @@ index 04ef703..f6d67a7 100644
          # 切窗空窗（GetForegroundWindow 瞬时返回 0）也不收：日志 10:46:08 那次五条
          # 同时 hide、打印的前台却是启动器，上一轮探测抓到的多半就是空窗。
          mine = (not _FE['name']
-@@ -905,6 +1088,13 @@ def load_conf():
-                 if bk in conf['bars'] and isinstance(bv, dict):
-                     conf['bars'][bk].update({kk: vv for kk, vv in bv.items()
-                                              if kk in conf['bars'][bk]})
-+        elif k == 'events' and isinstance(loaded['events'], dict):
-+            # 和 bars 同款逐通道 merge：只认已定义的通道和已定义的键，
-+            # 旧 config 里没有 events 段时保持全开，不报错。
-+            for ek, ev in loaded['events'].items():
-+                if ek in conf['events'] and isinstance(ev, dict):
-+                    conf['events'][ek].update(
-+                        {kk: vv for kk, vv in ev.items() if kk in conf['events'][ek]})
+@@ -900,11 +1091,27 @@ def load_conf():
+     for k in DEFAULTS:
+         if k not in loaded:
+             continue
+-        if k == 'bars' and isinstance(loaded['bars'], dict):
+-            for bk, bv in loaded['bars'].items():
+-                if bk in conf['bars'] and isinstance(bv, dict):
+-                    conf['bars'][bk].update({kk: vv for kk, vv in bv.items()
+-                                             if kk in conf['bars'][bk]})
++        # dict 型键（bars / events）一律只接受对象：config.json 被手改成
++        # [] / "x" / null 时不能原样塞进 conf，否则后面
++        # conf.setdefault('events', {}).setdefault(...) 对 list 直接抛
++        # AttributeError（点 Toggle 就崩）。非 dict 就留在 DEFAULTS 上。
++        if isinstance(DEFAULTS[k], dict):
++            if not isinstance(loaded[k], dict):
++                continue
++            if k == 'bars':
++                for bk, bv in loaded['bars'].items():
++                    if bk in conf['bars'] and isinstance(bv, dict):
++                        conf['bars'][bk].update({kk: vv for kk, vv in bv.items()
++                                                 if kk in conf['bars'][bk]})
++            elif k == 'events':
++                # 和 bars 同款逐通道 merge：只认已定义的通道和已定义的键，
++                # 旧 config 里没有 events 段时保持全开，不报错。
++                for ek, ev in loaded['events'].items():
++                    if ek in conf['events'] and isinstance(ev, dict):
++                        conf['events'][ek].update(
++                            {kk: vv for kk, vv in ev.items() if kk in conf['events'][ek]})
++            else:
++                conf[k] = loaded[k]
          else:
              conf[k] = loaded[k]
      # visible 是僵尸键：主程序里 toggle() 已经 return 掉不再碰它，但 config.json
-@@ -1853,15 +2043,18 @@ class Bar:
+@@ -1853,15 +2060,18 @@ class Bar:
      def place_default(self, sw, sh):
          s = self.s()
          slot = {'music': 330, 'radio': 150, 'npc': 56, 'station': 305, 'policehud': 0}[self.key]
@@ -394,7 +421,7 @@ index 04ef703..f6d67a7 100644
  
      def _wrap_px(self, text, px, room, bold):
          """按像素宽度折行：中文按字断，英文按词断（词太长才退化成按字断）。"""
-@@ -2426,7 +2619,7 @@ class ConfigScreen:
+@@ -2426,7 +2636,7 @@ class ConfigScreen:
              self.win.attributes('-alpha', 0.72)
          except tk.TclError:
              pass
@@ -403,7 +430,7 @@ index 04ef703..f6d67a7 100644
                   font=(conf['font'], -28, 'bold'), padx=18, pady=8).place(x=50, y=40)
          tk.Label(self.win, text=self.HINT, bg='#101a2a', fg='#9fb0c6',
                   font=(conf['font'], -17), padx=14, pady=6).place(x=50, y=100)
-@@ -2447,102 +2640,673 @@ class ConfigScreen:
+@@ -2447,102 +2657,673 @@ class ConfigScreen:
              pass
  
  
@@ -1157,7 +1184,7 @@ index 04ef703..f6d67a7 100644
  
  # ---------------------------------------------------------------- 主程序
  class App:
-@@ -2554,7 +3318,7 @@ class App:
+@@ -2554,7 +3335,7 @@ class App:
          self.root = tk.Tk()
          self.root.withdraw()
          self.root.report_callback_exception = self._on_tk_error
@@ -1166,7 +1193,7 @@ index 04ef703..f6d67a7 100644
          self.root.configure(bg='#1e1f22')
          self.engine = Engine()
          global OVERLAY
-@@ -2580,6 +3344,13 @@ class App:
+@@ -2580,6 +3361,13 @@ class App:
          self._eng_restart_at = 0.0               # 上次自动重启 worker 的时间
          self._police_keep = {}
          self._hud_beat = 0.0
@@ -1180,7 +1207,7 @@ index 04ef703..f6d67a7 100644
          self.engine.start(self.auto_device())
          for bar in self.bars.values():
              bar.win.bind('<Button-3>', lambda _e: self.menu())
-@@ -2619,7 +3390,7 @@ class App:
+@@ -2619,7 +3407,7 @@ class App:
          self.toast('已重新探测 %d 个回环设备' % len(self.devices))
  
      def toast(self, text=None):
@@ -1189,7 +1216,7 @@ index 04ef703..f6d67a7 100644
          log('toast', text)
          self.bars['radio'].set_lines([('', False), (text, True)],
                                       time.monotonic() + 2.5)
-@@ -2660,6 +3431,18 @@ class App:
+@@ -2660,6 +3448,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
  
@@ -1208,7 +1235,7 @@ index 04ef703..f6d67a7 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
-@@ -2716,7 +3499,7 @@ class App:
+@@ -2716,7 +3516,7 @@ class App:
          """换声道用：开一个新的自己再退掉 —— 进程内重开回环流会崩，换进程最稳。"""
          log('restart self', why)
          env = dict(os.environ)
@@ -1217,7 +1244,7 @@ index 04ef703..f6d67a7 100644
          try:
              subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE,
                               env=env, creationflags=0x08000000)
-@@ -2760,14 +3543,25 @@ class App:
+@@ -2760,14 +3560,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
                                    VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
@@ -1247,7 +1274,7 @@ index 04ef703..f6d67a7 100644
              user32.TranslateMessage(ctypes.byref(msg))
              user32.DispatchMessageW(ctypes.byref(msg))
  
-@@ -2776,6 +3570,8 @@ class App:
+@@ -2776,6 +3587,8 @@ class App:
              open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
          elif name == 'f1':
              self.begin_config()
@@ -1256,7 +1283,7 @@ index 04ef703..f6d67a7 100644
          elif name in ('up', 'down'):
              conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
              save_conf(conf, ['size'])
-@@ -3548,6 +4344,40 @@ class App:
+@@ -3548,6 +4361,40 @@ class App:
                      log('engine error', str(ev)[:160])
                  elif kind == 'ready':
                      log('engine ready', str(ev)[:140])
@@ -1297,7 +1324,7 @@ index 04ef703..f6d67a7 100644
                  else:
                      self.seen = getattr(self, 'seen', {})
                      if kind in ('credit', 'loopback'):
-@@ -3612,6 +4442,14 @@ class App:
+@@ -3612,6 +4459,14 @@ class App:
          if abs(m - self._conf_mtime) < 0.001:
              return
          self._conf_mtime = m
@@ -1312,7 +1339,7 @@ index 04ef703..f6d67a7 100644
          if abs(m - _CONF_WRITTEN[0]) < 0.02:
              # 是咱们自己刚写的（电台名、显隐这类），别为了它重排所有条：
              # 重排会清掉正在显示的字，屏幕上就是一下黑一下亮。
-@@ -3691,6 +4529,8 @@ class App:
+@@ -3691,6 +4546,8 @@ class App:
              self.reload_conf_if_changed()
          except Exception as exc:
              log('conf reload failed', repr(exc))
@@ -1321,7 +1348,7 @@ index 04ef703..f6d67a7 100644
          try:
              self._watch_engine()
          except Exception as exc:
-@@ -3728,8 +4568,8 @@ def main():
+@@ -3728,8 +4585,8 @@ def main():
      # CreateMutexW 会把名字当乱码，启动器 OpenExisting 就打不开。
      kernel32.CreateMutexW.restype = ctypes.c_void_p
      kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
