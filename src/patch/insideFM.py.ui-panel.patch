@@ -1,5 +1,5 @@
 diff --git a/insideFM.py b/insideFM.py
-index 04ef703..d515f74 100644
+index 04ef703..1ddbe95 100644
 --- a/insideFM.py
 +++ b/insideFM.py
 @@ -1,5 +1,5 @@
@@ -18,12 +18,30 @@ index 04ef703..d515f74 100644
  
  OVERLAY = None          # _overlay.Overlay 实例（运行态画字）
  BARS = {}               # key -> Bar
-@@ -410,10 +410,10 @@ DEFAULTS = dict(
+@@ -99,6 +99,14 @@ BAR_TITLES = {'music': '歌词', 'radio': '电台', 'npc': '路人', 'station':
+ BAR_LINES = {'music': 5, 'radio': 3, 'npc': 3, 'station': 1, 'policehud': 6}   # 标题/外观/单位/位置/中文/英文
+ BAR_WIDTH = {'music': 820, 'radio': 720, 'npc': 640, 'station': 520, 'policehud': 1800}
+ 
++# 事件开关（资源层）：「引擎要不要识别这一类事件」。
++# 和 bars.<key>.on（显示层：「识别到了要不要上屏」）正交，两者都保留。
++# station 没有独立的识别资源，所以不在事件开关里，只在「每条字幕」里留「上屏」。
++EVENT_KEYS = ('music', 'radio', 'npc', 'police')
++EVENT_TITLES = {'music': '歌词', 'radio': '电台', 'npc': '路人', 'police': '警情'}
++# 事件键 -> 「每条字幕」里对应的 bar key（「上屏」复选框绑这个）
++EVENT_BAR = {'music': 'music', 'radio': 'radio', 'npc': 'npc', 'police': 'policehud'}
++
+ STATION_SEPS = ('\u00b7', '\u2027', '\u2022', '\u30fb', '|')
+ 
+ 
+@@ -410,10 +418,13 @@ DEFAULTS = dict(
      device='auto', auto_device=True, hold=2.4, font='Microsoft YaHei', color='#ffffff',
      size=26, visible=True, offset_ms=0, music=True, caption=True, status=False,
      game_only=True, game_process='larp,larpcity,vodka,lvegas,moxya,gta,gta6,scarlett,scarlettx,xvalkyrie,victory,darner,arclab,game_scarlett_master,america,americalauncher,americaluncher,rockstar,rockstargames,rockstarlauncher,rgl,vicecity,grandtheftauto', align='right',
 -    last_station='', unload_disabled=False,
-+    last_station='', unload_disabled=False, panel_hotkey='F11',
++    last_station='', unload_disabled=True, panel_hotkey='F11',
++    # unload_disabled 是废弃键：资源裁剪现在无条件生效（见 active_resources_path），
++    # load_conf 读到时忽略它；DEFAULTS 里留着 True 只是让旧 config 照常加载不报错。
++    events={k: dict(enabled=True) for k in EVENT_KEYS},
      bars={k: dict(x=0, y=0, w=BAR_WIDTH[k], scale=1.0, lines=BAR_LINES[k],
                     on=True, placed=False, color='',
 -                   align=('e' if k == 'music' else 'c'))
@@ -31,7 +49,7 @@ index 04ef703..d515f74 100644
            for k in BAR_KEYS})
  
  MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, WM_HOTKEY = 0x0001, 0x0002, 0x4000, 0x0312
-@@ -422,14 +422,47 @@ VK = dict(f1=0x70, f2=0x71, up=0x26, down=0x28, left=0x25, right=0x27)
+@@ -422,14 +433,47 @@ VK = dict(f1=0x70, f2=0x71, up=0x26, down=0x28, left=0x25, right=0x27)
  VK_MODS = dict(f1=MOD_CONTROL, f2=MOD_CONTROL,
                 up=MOD_CONTROL | MOD_ALT, down=MOD_CONTROL | MOD_ALT,
                 left=MOD_CONTROL | MOD_ALT, right=MOD_CONTROL | MOD_ALT)
@@ -82,7 +100,7 @@ index 04ef703..d515f74 100644
      u = ctypes.windll.user32
      out = []
  
-@@ -505,7 +538,7 @@ def _rotate_log_if_needed():
+@@ -505,7 +549,7 @@ def _rotate_log_if_needed():
  def log(*parts):
      try:
          # 原来 _ROTATE[0] 进程里只翻一次 False，之后再不检查 —— 长会话把
@@ -91,10 +109,26 @@ index 04ef703..d515f74 100644
          now = time.monotonic()
          if now >= _LOG_NEXT_ROTATE[0]:
              _LOG_NEXT_ROTATE[0] = now + 30.0
-@@ -584,6 +617,46 @@ _RES_BAR_IDS = {
+@@ -583,35 +627,166 @@ _RES_BAR_IDS = {
+     'police_radio_supplement': ('policehud',),
  }
  
- 
++# 资源包 id -> 事件键（资源层开关）。就是上面 _RES_BAR_IDS 的反向：
++# 四个 police* 资源都归 'police'，music / radio / npc 同名。
++def _res_event_ids():
++    bar2event = {bar: ch for ch, bar in EVENT_BAR.items()}
++    out = {}
++    for rid, bkeys in _RES_BAR_IDS.items():
++        for bk in bkeys:
++            ch = bar2event.get(bk)
++            if ch:
++                out[rid] = ch
++    return out
++
++
++_RES_EVENT_IDS = _res_event_ids()
++
++
 +def _active_states(path):
 +    """读一份 resources 清单，返回 {id: enabled}；读不出来返回 None。"""
 +    try:
@@ -135,30 +169,126 @@ index 04ef703..d515f74 100644
 +        fh.write(text)
 +
 +
- def active_resources_path(cfg=None):
-     """生成按通道开关裁剪过的 resources 清单，返回给 worker 用的路径。
++def event_enabled(cfg, ch):
++    """事件开关的当前值（资源层意图）。缺段/缺键一律当开，旧 config 不炸。"""
++    ev = (cfg or {}).get('events') or {}
++    row = ev.get(ch) if isinstance(ev, dict) else None
++    if not isinstance(row, dict):
++        return True
++    return bool(row.get('enabled', True))
++
++
++def event_res_ids(ch):
++    """事件键 -> 它对应的资源包 id 元组（police 可能有好几个 id）。"""
++    return tuple(rid for rid, ech in _RES_EVENT_IDS.items() if ech == ch)
++
++
++def _ev_channel_ids(raw):
++    """把 ready/resource_reloaded 里的 channels 洗成小写 id 列表（可能是 dict 行）。"""
++    out = []
++    for item in (raw or ()):
++        if isinstance(item, dict):
++            item = item.get('id') or item.get('channel') or item.get('resource')
++        s = str(item or '').strip().lower()
++        if s and s not in out:
++            out.append(s)
++    return out
++
++
++def chan_state(res_id, want_on, alive, ready_set, errors, issues, status,
++               loaded_set=None, loading_set=None):
++    """推导单个事件通道的卡片状态：off / offline / failed / loading / ready。
++
++    res_id 可以是一个资源 id，也可以是同一事件通道的一组 id（警情上游有
++    police_unified / police_dispatch / police_officers / police_radio_supplement
++    几种写法，配置里都归 'police'）。
++
++    ⚠ 引擎粒度限制：ready 里带的 channels 只表示「清单校验通过」，不代表
++    索引数据已经加载完。真正「加载完」只能靠 resource_status 的聚合 loaded
++    数推断，没法精确到单个通道 —— 所以这里用 loaded >= len(ready_set) 近似。
++    如果以后引擎在 resource_status 里带上 loaded_channels / loading_channels
++    （可选增强），就走精确判定；两种形态都兼容。
++    """
++    ids = [res_id] if isinstance(res_id, str) else \
++        [str(x).strip().lower() for x in (res_id or ())]
++    ids = [i for i in ids if i]
++    if not want_on:
++        return 'off'
++    if not alive:
++        return 'offline'
++    errs = errors or {}
++    if any(i in errs for i in ids):
++        return 'failed'
++    for item in (issues or ()):
++        if isinstance(item, dict) and \
++                str(item.get('channel') or '').strip().lower() in ids:
++            return 'failed'
++    ready = set(str(x).strip().lower() for x in (ready_set or ()))
++    if loaded_set is not None:
++        # 引擎给了 per-channel 明细：直接按明细判，不用猜。
++        if any(i in set(loaded_set) for i in ids):
++            return 'ready'
++        return 'loading'
++    if not any(i in ready for i in ids):
++        return 'loading'
++    loaded = 0
++    try:
++        loaded = int((status or (0, 0, []))[0] or 0)
++    except (TypeError, ValueError, IndexError):
++        loaded = 0
++    return 'ready' if loaded >= len(ready) else 'loading'
++
  
-@@ -602,16 +675,17 @@ def active_resources_path(cfg=None):
+ def active_resources_path(cfg=None):
+-    """生成按通道开关裁剪过的 resources 清单，返回给 worker 用的路径。
++    """生成按事件开关裁剪过的 resources 清单，返回给 worker 用的路径。
+ 
+-    unload_disabled 默认关：打开后，关掉的条对应资源会被标 enabled=false，
+-    worker 就不 mmap 它的索引（警情库 5GB，关掉能省几百 MB）。原版
+-    resources.json 绝不改写；生成失败一律回退到原路径，宁可多占内存也不能
+-    起不来。worker 每秒查一次 mtime，配置热重载时本函数会按需重写。
++    永远返回 resources.active.json：worker 只监控这一份，改它才可能热生效。
++    旧实现里 unload_disabled=False 时直接 return 原版 resources.json，worker
++    盯着原版、我们改 active.json 就永远不会被读到 —— 事件开关点了不生效。
++    现在 unload_disabled 彻底废弃（读时忽略，DEFAULTS 里留着只为兼容旧 config）。
++
++    关掉的通道标 enabled=false，worker 就不 mmap 它的索引（警情库约 2GB，
++    关掉能省几百 MB）。原版 resources.json 绝不改写；生成失败一律回退到原
++    路径，宁可多占内存也不能起不来。worker 每秒查一次 mtime，配置热重载时
++    本函数会按需重写（内容没变就不写，避免无谓的 reconfigure）。
+     """
+     cfg = cfg if cfg is not None else conf
+-    if not cfg.get('unload_disabled', False):
+-        return RES_DIR
+     try:
+         with open(RES_DIR, encoding='utf-8') as fh:
+             doc = json.load(fh)
+         rows = doc.get('resources')
          if not isinstance(rows, list) or not rows:
              return RES_DIR
-         bars = cfg.get('bars') or {}
+-        bars = cfg.get('bars') or {}
 -        changed = False
          # 上游要求至少启用 1 个资源，全关会让 worker 直接报错退出。
          # 真把四条全关了就保住第一条，宁可多认一路也别把引擎弄死。
-+        # desired = 原版 resources.json 的 enabled 且 配置里对应条的开关 on。
++        # 这是第二道保险：面板上的 Toggle 会先拦住「关最后一个」的操作。
++        # desired = 原版 resources.json 的 enabled 且 事件开关（资源层意图）。
++        # 注意用 events 而不是 bars[key].on：后者是显示层偏好，不该决定引擎
++        # 加载什么（「不想看」和「不要识别」是两件事）。
          wants = {}
          for row in rows:
              if isinstance(row, dict):
                  rid = str(row.get('id') or '').strip().lower()
-                 keys = _RES_BAR_IDS.get(rid)
-                 if keys:
+-                keys = _RES_BAR_IDS.get(rid)
+-                if keys:
 -                    wants[rid] = all(bool((bars.get(k) or {}).get('on', True)) for k in keys)
++                ch = _RES_EVENT_IDS.get(rid)
++                if ch:
 +                    wants[rid] = bool(row.get('enabled', True)) and \
-+                        all(bool((bars.get(k) or {}).get('on', True)) for k in keys)
++                        event_enabled(cfg, ch)
          if wants and not any(wants.values()):
              first = next(iter(wants))
              log('resources filter: all channels off, keeping', first)
-@@ -623,13 +697,21 @@ def active_resources_path(cfg=None):
+@@ -623,13 +798,21 @@ def active_resources_path(cfg=None):
              want = wants.get(rid)
              if want is None:
                  continue
@@ -186,7 +316,7 @@ index 04ef703..d515f74 100644
          log('resources filtered', 'path', os.path.basename(RES_ACTIVE))
          return RES_ACTIVE
      except Exception as exc:
-@@ -696,7 +778,7 @@ def focus_game():
+@@ -696,7 +879,7 @@ def focus_game():
  
      Ctrl+F1 的布局遮罩是全屏 topmost，关掉它时 Windows 会把激活权交给 z 序里的
      下一个 topmost 窗口 —— 也就是常驻置顶的启动器。焦点落到启动器上，in_game()
@@ -195,7 +325,7 @@ index 04ef703..d515f74 100644
      """
      hwnd = int(_FE.get('hwnd') or 0)
      if not hwnd:
-@@ -728,8 +810,8 @@ _UI_PROCESS = frozenset((
+@@ -728,8 +911,8 @@ _UI_PROCESS = frozenset((
  ))
  
  # 自家窗口：启动器面板 / 布局遮罩 / 字幕层。它们抢到前台不代表玩家离开了游戏。
@@ -206,7 +336,7 @@ index 04ef703..d515f74 100644
  # Windows 11 的 shell 子进程会莫名其妙地拿到前台（搜索框浮层、开始菜单预加载、
  # 输入法宿主），它们不画任何东西，但 GetForegroundWindow 会返回它们：
  # 日志里 searchhost.exe 一个人就占了 98 次 not in game，每次五条字幕一起收掉。
-@@ -756,7 +838,7 @@ _GAME_TITLE_RE = re.compile(
+@@ -756,7 +939,7 @@ _GAME_TITLE_RE = re.compile(
  def _game_title_hit(title, games):
      """标题里出现整词的 Grand Theft Auto / GTA V / Vice City 才当作在游戏里。
  
@@ -215,7 +345,7 @@ index 04ef703..d515f74 100644
      'gta' 一命中就把聊天窗口当成游戏，字幕会一直压在别的软件上。
      """
      t = (title or '').lower()
-@@ -787,7 +869,7 @@ def in_game():
+@@ -787,7 +970,7 @@ def in_game():
          ttl = front_title()
          # 前台是自家窗口时，保留上一次的判定：Ctrl+F1 关掉布局面板后焦点会落到
          # 置顶的启动器上，以前这里一律判 False —— 五条字幕同一秒全 hide，而且
@@ -224,7 +354,21 @@ index 04ef703..d515f74 100644
          # 切窗空窗（GetForegroundWindow 瞬时返回 0）也不收：日志 10:46:08 那次五条
          # 同时 hide、打印的前台却是启动器，上一轮探测抓到的多半就是空窗。
          mine = (not _FE['name']
-@@ -1853,15 +1935,18 @@ class Bar:
+@@ -905,6 +1088,13 @@ def load_conf():
+                 if bk in conf['bars'] and isinstance(bv, dict):
+                     conf['bars'][bk].update({kk: vv for kk, vv in bv.items()
+                                              if kk in conf['bars'][bk]})
++        elif k == 'events' and isinstance(loaded['events'], dict):
++            # 和 bars 同款逐通道 merge：只认已定义的通道和已定义的键，
++            # 旧 config 里没有 events 段时保持全开，不报错。
++            for ek, ev in loaded['events'].items():
++                if ek in conf['events'] and isinstance(ev, dict):
++                    conf['events'][ek].update(
++                        {kk: vv for kk, vv in ev.items() if kk in conf['events'][ek]})
+         else:
+             conf[k] = loaded[k]
+     # visible 是僵尸键：主程序里 toggle() 已经 return 掉不再碰它，但 config.json
+@@ -1853,15 +2043,18 @@ class Bar:
      def place_default(self, sw, sh):
          s = self.s()
          slot = {'music': 330, 'radio': 150, 'npc': 56, 'station': 305, 'policehud': 0}[self.key]
@@ -250,7 +394,7 @@ index 04ef703..d515f74 100644
  
      def _wrap_px(self, text, px, room, bold):
          """按像素宽度折行：中文按字断，英文按词断（词太长才退化成按字断）。"""
-@@ -2426,7 +2511,7 @@ class ConfigScreen:
+@@ -2426,7 +2619,7 @@ class ConfigScreen:
              self.win.attributes('-alpha', 0.72)
          except tk.TclError:
              pass
@@ -259,7 +403,7 @@ index 04ef703..d515f74 100644
                   font=(conf['font'], -28, 'bold'), padx=18, pady=8).place(x=50, y=40)
          tk.Label(self.win, text=self.HINT, bg='#101a2a', fg='#9fb0c6',
                   font=(conf['font'], -17), padx=14, pady=6).place(x=50, y=100)
-@@ -2447,102 +2532,345 @@ class ConfigScreen:
+@@ -2447,102 +2640,671 @@ class ConfigScreen:
              pass
  
  
@@ -280,17 +424,31 @@ index 04ef703..d515f74 100644
          self.app = app
          self.win = None
 +        self._save_job = None
++        # 事件开关区块：500ms 刷新循环的 job id + 各卡片控件引用
++        self._refresh_job = None
++        self._ev_btns = {}
++        self._ev_badges = {}
++        self._ev_checks = {}
++        self._ev_retry = {}
++        self._ev_err = {}
++        self._ev_phase = 0          # 「加载中…」/「加载···」轮换
++        self._ev_warn = None
++        self._ev_msg = None
++        self._ev_msg_job = None
++        self._ev_lock = {}          # ch -> 防抖截止时间（time.monotonic）
 +
 +    def is_open(self):
 +        return self.win is not None and self.win.winfo_exists()
 +
 +    def close(self):
-+        if self._save_job is not None:
-+            try:
-+                self.win.after_cancel(self._save_job)
-+            except Exception:                       # noqa: BLE001
-+                pass
-+            self._save_job = None
++        for job in ('_save_job', '_refresh_job', '_ev_msg_job'):
++            jid = getattr(self, job, None)
++            if jid is not None:
++                try:
++                    self.win.after_cancel(jid)
++                except Exception:                   # noqa: BLE001
++                    pass
++                setattr(self, job, None)
 +        try:
 +            if self.win is not None:
 +                self.win.destroy()
@@ -435,28 +593,11 @@ index 04ef703..d515f74 100644
 -                           activeforeground='#ffffff', highlightthickness=0,
 -                           font=(conf['font'], -15)).place(x=140 + i * 88, y=174)
 +        win.configure(bg='#1a0b26')
-+        win.geometry('760x752+70+50')
++        # 高 752 -> 896：中间插进「事件开关」区块（2×2 卡片）
++        win.geometry('760x896+70+50')
 +        win.protocol('WM_DELETE_WINDOW', self.close)
 +        win.bind('<Escape>', lambda _e: self.close())
- 
--        row('每条大小', 222)
--        self.scale_vars = {}
--        for i, key in enumerate(BAR_KEYS):
--            var = tk.DoubleVar(value=float(conf['bars'][key]['scale']))
--            self.scale_vars[key] = var
--            tk.Spinbox(win, from_=0.5, to=3.0, increment=0.1, width=4,
--                       textvariable=var, font=(conf['font'], -14),
--                       bg='#2b2d31', fg='#d8dee9', relief='flat',
--                       buttonbackground='#2b2d31').place(x=140 + i * 92, y=220)
--            tk.Label(win, text=BAR_TITLES[key], bg='#1e1f22', fg='#7f8a99',
--                     font=(conf['font'], -12)).place(x=140 + i * 92, y=250)
--
--        def apply():
--            conf['device'] = self.dev_map.get(self.dev_var.get(), 'auto')
--            conf['hold'] = round(float(self.hold_var.get()), 1)
--            conf['size'] = int(self.size_var.get())
--            for key in BAR_KEYS:
--                conf['bars'][key]['on'] = bool(self.on_vars[key].get())
++
 +        hot = str(conf.get('panel_hotkey') or 'F11').strip().upper() or 'F11'
 +        top_bg, top_fg, dim = '#1a0b26', '#ffe9d6', '#c9a6c8'
 +        btn_bg = '#33113f'
@@ -502,7 +643,25 @@ index 04ef703..d515f74 100644
 +            for b in app.bars.values():
 +                b.layout(auto=False)
 +            save_soon()
-+
+ 
+-        row('每条大小', 222)
+-        self.scale_vars = {}
+-        for i, key in enumerate(BAR_KEYS):
+-            var = tk.DoubleVar(value=float(conf['bars'][key]['scale']))
+-            self.scale_vars[key] = var
+-            tk.Spinbox(win, from_=0.5, to=3.0, increment=0.1, width=4,
+-                       textvariable=var, font=(conf['font'], -14),
+-                       bg='#2b2d31', fg='#d8dee9', relief='flat',
+-                       buttonbackground='#2b2d31').place(x=140 + i * 92, y=220)
+-            tk.Label(win, text=BAR_TITLES[key], bg='#1e1f22', fg='#7f8a99',
+-                     font=(conf['font'], -12)).place(x=140 + i * 92, y=250)
+-
+-        def apply():
+-            conf['device'] = self.dev_map.get(self.dev_var.get(), 'auto')
+-            conf['hold'] = round(float(self.hold_var.get()), 1)
+-            conf['size'] = int(self.size_var.get())
+-            for key in BAR_KEYS:
+-                conf['bars'][key]['on'] = bool(self.on_vars[key].get())
 +        def on_hold(v):
 +            try:
 +                conf['hold'] = round(float(v), 1)
@@ -528,9 +687,167 @@ index 04ef703..d515f74 100644
 +        scaler(260, '停留（秒）', hold_var, 0.8, 8.0, 0.2, on_hold)
 +        scaler(306, '延迟（ms）', off_var, -2000, 2000, 50, on_off)
 +
++        # ---- 事件开关（资源层：引擎要不要识别这一类事件）
++        # 和下面「每条字幕」的显示层开关正交：这里关 = worker 不加载该通道
++        # （省内存，警情库约 2 GB），那里关 = 认出来了也不上屏。
++        lbl('事件开关', 22, 350, '#ffb35c', -13)
++        lbl('关掉=引擎不再加载该通道（省内存）；至少保留一条', 22, 370, '#c9a6c8', -12)
++        # 总字幕开关全关时给个橙色警示（不自动改 caption/music，只提示）
++        self._ev_warn = tk.Label(win, text='总字幕开关已关闭，事件开关不会出字幕',
++                                 bg=top_bg, fg='#ff8a3c', font=(F, -12), anchor='e')
++        self._ev_warn.place(x=self.W + 20 - 0, y=352, anchor='ne')
++
++        def toggle_event(ch):
++            """事件开关：资源层意图。同步串行执行，不走 save_soon 的 250ms 延时。"""
++            if time.monotonic() < self._ev_lock.get(ch, 0.0):
++                return
++            self._ev_lock[ch] = time.monotonic() + 0.4
++            cur = event_enabled(conf, ch)
++            new = not cur
++            if not new:
++                others = [k for k in EVENT_KEYS
++                          if k != ch and event_enabled(conf, k)]
++                if not others:
++                    # 引擎要求至少 1 个通道 enabled，全关会直接报错退出。
++                    # active.json 那边还有「保住第一条」兜底，但不能只靠它。
++                    self._ev_message('至少保留一个识别通道，引擎不能全空载运行')
++                    self._ev_refresh(force=True)
++                    return
++            conf.setdefault('events', {}).setdefault(ch, {})['enabled'] = new
++            bkey = EVENT_BAR[ch]
++            pref = getattr(app, '_ev_pref', None)
++            if pref is None:
++                pref = app._ev_pref = {}
++            if not new:
++                # 关掉识别就别再留着字幕条：记住「上屏」偏好，恢复时还原
++                pref[ch] = bool(conf['bars'][bkey].get('on', True))
++                conf['bars'][bkey]['on'] = False
++                b = bars.get(bkey)
++                if b is not None:
++                    b.cfg['on'] = False
++                    b.layout(auto=False)
++            elif ch in pref:
++                # 关 → 开：恢复上次的「上屏」偏好，不清零 bars[key].on
++                conf['bars'][bkey]['on'] = bool(pref.pop(ch))
++                b = bars.get(bkey)
++                if b is not None:
++                    b.cfg['on'] = conf['bars'][bkey]['on']
++                    b.layout(auto=False)
++            if new and ch == 'police':
++                self._ev_message('警情资源需重新加载（约 1–3 分钟）')
++            save_conf(conf)                 # config.json 落盘
++            try:
++                active_resources_path(conf)  # 重写 active.json（内部幂等）
++            except Exception as exc:        # noqa: BLE001
++                log('toggle event resources failed', repr(exc)[:100])
++            self._ev_refresh(force=True)
++            # 自身防抖：400ms 内不再接受点击（加载中再点 = 取消，走关闭路径）
++            btn = self._ev_btns.get(ch)
++            if btn is not None:
++                try:
++                    btn.configure(state='disabled')
++                except tk.TclError:
++                    pass
++
++        def retry_channel(ch):
++            """失败重试：重写一次 active.json 并顶一下 mtime，worker 据此 reconfigure。"""
++            try:
++                active_resources_path(conf)
+                 try:
+-                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
+-                except (tk.TclError, ValueError):
++                    os.utime(RES_ACTIVE, None)      # 内容没变也要让 mtime 变
++                except OSError:
++                    pass
++                log('event retry', ch)
++            except Exception as exc:                # noqa: BLE001
++                log('event retry failed', repr(exc)[:100])
++            self._ev_refresh(force=True)
++
++        CARD_W, CARD_H = 344, 54
++        grid = {'music': (22, 392), 'radio': (382, 392),
++                'npc': (22, 452), 'police': (382, 452)}
++        for ch in EVENT_KEYS:
++            cx, cy = grid[ch]
++            # 1px 描边：外层 346x56 的深紫框，内层 344x54 的卡片本体
++            outer = tk.Frame(win, bg='#4a1d5a', width=CARD_W + 2, height=CARD_H + 2)
++            outer.place(x=cx - 1, y=cy - 1)
++            outer.pack_propagate(False)
++            card = tk.Frame(outer, bg='#2a0f33', width=CARD_W, height=CARD_H)
++            card.place(x=1, y=1)
++            card.pack_propagate(False)
++            # 警情卡顶部多一行体量提示（(F,-10) 灰字）。54 px 高的卡片塞不下
++            # 三行，所以警情卡把「通道名 + 状态徽章」并排成一行，其余同款。
++            pol = (ch == 'police')
++            if pol:
++                tk.Label(card, text='警情资源约 2 GB，首次加载需 1–3 分钟',
++                         bg='#2a0f33', fg='#8a6a9a', font=(F, -9),
++                         anchor='w', pady=0, bd=0, highlightthickness=0
++                         ).place(x=8, y=0, width=210, height=20)
++            btn = tk.Button(card, text='● 开', bg='#ff2e88', fg='#ffffff',
++                            relief='flat', font=(F, -13, 'bold'), width=7,
++                            activebackground='#d61c6e', activeforeground='#ffffff',
++                            command=lambda c=ch: toggle_event(c))
++            btn.place(x=8, y=20 if pol else 11, width=76, height=28)
++            self._ev_btns[ch] = btn
++            tk.Label(card, text=EVENT_TITLES[ch], bg='#2a0f33', fg='#ffe9d6',
++                     font=(F, -15), anchor='w').place(x=90, y=19 if pol else 6)
++            badge = tk.Label(card, text='加载中…', bg='#2a0f33', fg='#ffb35c',
++                             font=(F, -11), anchor='w')
++            badge.place(x=140 if pol else 90, y=20 if pol else 29, height=16)
++            self._ev_badges[ch] = badge
++            # 失败摘要：只在失败时显示的红色小字
++            err = tk.Label(card, text='', bg='#2a0f33', fg='#ff5c6a',
++                           font=(F, -10), anchor='w')
++            err.place(x=140 if pol else 150, y=38 if pol else 31, width=96, height=13)
++            self._ev_err[ch] = err
++            # 「重试」小按钮：卡片右下角，和「上屏」复选框错开（x 不重叠）
++            retry = tk.Button(card, text='重试', bg='#33113f', fg='#ff5c6a',
++                              relief='flat', font=(F, -10), width=4,
++                              activebackground='#4a1d5a',
++                              command=lambda c=ch: retry_channel(c))
++            retry.place(x=308, y=36 if pol else 30, width=32, height=16)
++            retry.place_forget()
++            self._ev_retry[ch] = retry
++            bkey = EVENT_BAR[ch]
++            cvar = tk.BooleanVar(value=bool(conf['bars'][bkey].get('on', True)))
++
++            def make_show(k, var):
++                def cmd():
++                    on = bool(var.get())
++                    conf['bars'][k]['on'] = on
++                    b = bars.get(k)
++                    if b is not None:
++                        b.cfg['on'] = on
++                        b.layout(auto=False)
++                    save_conf(conf)
++                return cmd
++
++            chk = tk.Checkbutton(card, text='上屏', variable=cvar,
++                                 command=make_show(bkey, cvar), bg='#2a0f33',
++                                 fg='#ffe9d6', selectcolor='#33113f',
++                                 activebackground='#2a0f33',
++                                 activeforeground='#ffffff', highlightthickness=0,
++                                 font=(F, -12))
++            chk.place(x=256, y=25 if pol else 17)
++            self._ev_checks[ch] = (chk, cvar)
++
++        # 电台名没有独立识别资源：只受「上屏」控制，不占事件开关。
++        # 同一行右侧放方向提示：↑ 指事件开关（资源层），↓ 指每条字幕（显示层），
++        # 两段文字并排，绝不上下叠。
++        lbl('电台名（台标）没有独立识别资源，只受「上屏」控制；它的内容来自歌词 / 电台通道',
++            22, 512, '#8a6a9a', -11)
++        # 右半行是「单行提示槽」：平时放方向提示，拦截/重载提示出现时临时占用，
++        # 2.5 秒后自动还原 —— 不额外占行，也就不会和任何东西重叠。
++        self._ev_hint = tk.Label(win, text='↑ 管引擎认不认 · ↓ 管显不显示', bg=top_bg,
++                                 fg='#8a6a9a', font=(F, -11), anchor='e')
++        self._ev_hint.place(x=self.W + 20, y=512, anchor='ne')
++
++        # 粉线 536：事件开关区块与「每条字幕」的分界
++        tk.Frame(win, height=1, bg='#ff2e88').place(x=20, y=536, width=self.W)
 +
 +        # ---- 每条字幕
-+        lbl('每条字幕：开关 / 缩放 / 位置微调（每次 10 px）/ 归位', 22, 358, dim, -13)
++        lbl('字幕条：上屏 / 缩放 / 位置微调 / 归位', 22, 546, dim, -13)
 +        bars = getattr(app, 'bars', {}) or {}
 +        coord_lbls = {}
 +
@@ -558,9 +875,7 @@ index 04ef703..d515f74 100644
 +            b.layout(auto=False)
 +            lb = coord_lbls.get(key)
 +            if lb is not None:
-                 try:
--                    conf['bars'][key]['scale'] = round(float(self.scale_vars[key].get()), 3)
--                except (tk.TclError, ValueError):
++                try:
 +                    lb.configure(text='%d, %d' % (int(c.get('x', x)), int(c.get('y', y))))
 +                except tk.TclError:
 +                    pass
@@ -605,7 +920,7 @@ index 04ef703..d515f74 100644
 -        win.protocol('WM_DELETE_WINDOW', _close_settings)
  
 +        for i, key in enumerate(BAR_KEYS):
-+            y = 388 + i * 52
++            y = 570 + i * 50
 +            on_var = tk.BooleanVar(value=bool(conf['bars'][key].get('on', True)))
 +
 +            def make_on(k, var):
@@ -670,22 +985,177 @@ index 04ef703..d515f74 100644
 +            for k in BAR_KEYS:
 +                reset_bar(k)
 +
-+        tk.Frame(win, height=3, bg='#ff2e88').place(x=20, y=668, width=self.W)
++        # 粉线 812 / 按钮 824 / 说明 864
++        tk.Frame(win, height=3, bg='#ff2e88').place(x=20, y=812, width=self.W)
 +        tk.Button(win, text='拖拽布局（Ctrl+F1）', command=_begin_config, bg='#ff2e88',
 +                  fg='#ffffff', relief='flat', font=(F, -15, 'bold'), width=17,
-+                  activebackground='#d61c6e').place(x=22, y=680)
++                  activebackground='#d61c6e').place(x=22, y=824)
 +        tk.Button(win, text='全部归位', command=_reset_all, bg=btn_bg, fg=top_fg,
 +                  relief='flat', font=(F, -15), width=9,
-+                  activebackground='#4a1d5a').place(x=182, y=680)
++                  activebackground='#4a1d5a').place(x=182, y=824)
 +        tk.Button(win, text='关闭（Esc）', command=self.close, bg=btn_bg, fg=top_fg,
 +                  relief='flat', font=(F, -15), width=10,
-+                  activebackground='#4a1d5a').place(x=286, y=680)
++                  activebackground='#4a1d5a').place(x=286, y=824)
 +        lbl('位置按主屏比例存储（xr / yr），换分辨率不会跑；面板开着时字幕保持可见',
-+            22, 720, '#8a6a9a', -12)
++            22, 864, '#8a6a9a', -12)
++
++        # ---- 状态刷新：单一数据源 = conf + App._ev_*，不缓存副本
++        self._ev_refresh(force=True)
++        self._refresh_job = win.after(500, self._ev_refresh_tick)
++
++    # ------------------------------------------------------------ 事件开关
++    EV_HINT = '↑ 管引擎认不认 · ↓ 管显不显示'
++
++    def _ev_message(self, text):
++        """临时提示（全关拦截 / 警情重载），占用 y=512 那行的右半段。
++
++        2.5 秒后自动还原成方向提示。复用同一行是为了不多占一行，
++        面板高度才够塞下 2×2 卡片。
++        """
++        if not self.is_open():
++            return
++        hint = getattr(self, '_ev_hint', None)
++        if hint is None:
++            return
++        try:
++            hint.configure(text=text, fg='#ff8a3c')
++        except tk.TclError:
++            return
++        if self._ev_msg_job is not None:
++            try:
++                self.win.after_cancel(self._ev_msg_job)
++            except Exception:                       # noqa: BLE001
++                pass
++        self._ev_msg_job = self.win.after(2500, self._ev_message_clear)
++
++    def _ev_message_clear(self):
++        self._ev_msg_job = None
++        hint = getattr(self, '_ev_hint', None)
++        if hint is not None:
++            try:
++                hint.configure(text=self.EV_HINT, fg='#8a6a9a')
++            except tk.TclError:
++                pass
++
++    def _ev_refresh_tick(self):
++        self._refresh_job = None
++        if not self.is_open():
++            return
++        try:
++            self._ev_refresh()
++        finally:
++            if self.is_open():
++                try:
++                    self._refresh_job = self.win.after(500, self._ev_refresh_tick)
++                except tk.TclError:
++                    self._refresh_job = None
++
++    def _ev_refresh(self, force=False):
++        """把 conf 和 App 上的引擎状态刷进四张卡片。
++
++        全部从 conf 读回（按钮文案/颜色、上屏勾选、灰化），不存第二份真值；
++        引擎状态来自 app._ev_*（worker 事件驱动）。
++        """
++        if not self.is_open():
++            return
++        app = self.app
++        self._ev_phase = (self._ev_phase + 1) % 4
++        alive = bool(getattr(app, '_ev_alive', False))
++        try:
++            alive = alive or bool(getattr(app.engine, 'alive', False))
++        except Exception:                           # noqa: BLE001
++            pass
++        ready = getattr(app, '_ev_ready', set()) or set()
++        errors = getattr(app, '_ev_errors', {}) or {}
++        status = getattr(app, '_ev_status', (0, 0, [])) or (0, 0, [])
++        issues = status[2] if len(status) > 2 else []
++        loaded_set = getattr(app, '_ev_loaded', None)
++        for ch in EVENT_KEYS:
++            on = event_enabled(conf, ch)
++            btn = self._ev_btns.get(ch)
++            if btn is not None:
++                # 防抖期间保持 disabled，别被 500ms 刷新循环提前解锁
++                locked = time.monotonic() < self._ev_lock.get(ch, 0.0)
++                try:
++                    btn.configure(text='● 开' if on else '○ 关',
++                                  bg='#ff2e88' if on else '#33113f',
++                                  fg='#ffffff' if on else '#c9a6c8',
++                                  state='disabled' if locked else 'normal')
++                except tk.TclError:
++                    pass
++            # 上屏复选框：通道关闭时置灰且取消勾选（显示层跟着资源层走）
++            pair = self._ev_checks.get(ch)
++            if pair is not None:
++                chk, cvar = pair
++                bkey = EVENT_BAR[ch]
++                show = bool(conf['bars'][bkey].get('on', True))
++                try:
++                    cvar.set(show and on)
++                    chk.configure(state='normal' if on else 'disabled',
++                                  fg='#ffe9d6' if on else '#6b5580')
++                except tk.TclError:
++                    pass
++            badge = self._ev_badges.get(ch)
++            if badge is None:
++                continue
++            st = chan_state(event_res_ids(ch), on, alive, ready, errors, issues,
++                            status, loaded_set)
++            if st == 'ready':
++                text, col = '已加载', '#7be08a'
++            elif st == 'loading':
++                text = '加载中…' if self._ev_phase % 2 == 0 else '加载···'
++                col = '#ffb35c'
++            elif st == 'failed':
++                text, col = '加载失败', '#ff5c6a'
++            elif st == 'offline':
++                text, col = '引擎未连接', '#8a6a9a'
++            else:
++                text, col = '已关闭', '#8a6a9a'
++            try:
++                badge.configure(text=text, fg=col)
++            except tk.TclError:
++                pass
++            # 失败摘要 + 重试按钮
++            err = self._ev_err.get(ch)
++            retry = self._ev_retry.get(ch)
++            if err is not None:
++                msg = ''
++                if st == 'failed':
++                    rid = next((i for i in event_res_ids(ch) if i in errors), '')
++                    msg = str(errors.get(rid) or '').strip()
++                    if not msg:
++                        for item in issues:
++                            if isinstance(item, dict) and \
++                                    str(item.get('channel') or '').lower() in event_res_ids(ch):
++                                msg = str(item.get('message') or '').strip()
++                                break
++                    msg = msg[:26]
++                try:
++                    err.configure(text=msg)
++                except tk.TclError:
++                    pass
++            if retry is not None:
++                try:
++                    if st == 'failed':
++                        retry.place(x=308, y=36 if ch == 'police' else 30,
++                                    width=32, height=16)
++                    else:
++                        retry.place_forget()
++                except tk.TclError:
++                    pass
++        # 总字幕开关（caption / music）全关时给橙色警示
++        if self._ev_warn is not None:
++            try:
++                if not conf.get('caption', True) and not conf.get('music', True):
++                    self._ev_warn.place(x=self.W + 20, y=352, anchor='ne')
++                else:
++                    self._ev_warn.place_forget()
++            except tk.TclError:
++                pass
  
  # ---------------------------------------------------------------- 主程序
  class App:
-@@ -2554,7 +2882,7 @@ class App:
+@@ -2554,7 +3316,7 @@ class App:
          self.root = tk.Tk()
          self.root.withdraw()
          self.root.report_callback_exception = self._on_tk_error
@@ -694,7 +1164,21 @@ index 04ef703..d515f74 100644
          self.root.configure(bg='#1e1f22')
          self.engine = Engine()
          global OVERLAY
-@@ -2619,7 +2947,7 @@ class App:
+@@ -2580,6 +3342,13 @@ class App:
+         self._eng_restart_at = 0.0               # 上次自动重启 worker 的时间
+         self._police_keep = {}
+         self._hud_beat = 0.0
++        # 事件开关卡片的状态源（全部由 worker 事件驱动，面板只读不缓存副本）
++        self._ev_ready = set()          # ready/resource_reloaded 报过的通道 id
++        self._ev_errors = {}            # resource_error: {channel: message}
++        self._ev_status = (0, 0, [])    # resource_status: (loaded, loading, issues)
++        self._ev_loaded = None          # 引擎可选增强：per-channel 已加载集合
++        self._ev_loading = None         # 引擎可选增强：per-channel 加载中集合
++        self._ev_alive = False          # engine.alive 的快照
+         self.engine.start(self.auto_device())
+         for bar in self.bars.values():
+             bar.win.bind('<Button-3>', lambda _e: self.menu())
+@@ -2619,7 +3388,7 @@ class App:
          self.toast('已重新探测 %d 个回环设备' % len(self.devices))
  
      def toast(self, text=None):
@@ -703,7 +1187,7 @@ index 04ef703..d515f74 100644
          log('toast', text)
          self.bars['radio'].set_lines([('', False), (text, True)],
                                       time.monotonic() + 2.5)
-@@ -2660,6 +2988,18 @@ class App:
+@@ -2660,6 +3429,18 @@ class App:
          for bar in self.bars.values():
              bar.tick()
  
@@ -722,7 +1206,7 @@ index 04ef703..d515f74 100644
      # ---- 全屏配置
      def begin_config(self):
          if self.config_screen is not None:
-@@ -2716,7 +3056,7 @@ class App:
+@@ -2716,7 +3497,7 @@ class App:
          """换声道用：开一个新的自己再退掉 —— 进程内重开回环流会崩，换进程最稳。"""
          log('restart self', why)
          env = dict(os.environ)
@@ -731,7 +1215,7 @@ index 04ef703..d515f74 100644
          try:
              subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE,
                               env=env, creationflags=0x08000000)
-@@ -2760,14 +3100,25 @@ class App:
+@@ -2760,14 +3541,25 @@ class App:
                  continue        # F2 交给启动器自己注册：字幕没跑时也能开关启动器
              user32.RegisterHotKey(None, hash(name) & 0x7FFF,
                                    VK_MODS.get(name, MOD_CONTROL) | MOD_NOREPEAT, vk)
@@ -761,7 +1245,7 @@ index 04ef703..d515f74 100644
              user32.TranslateMessage(ctypes.byref(msg))
              user32.DispatchMessageW(ctypes.byref(msg))
  
-@@ -2776,6 +3127,8 @@ class App:
+@@ -2776,6 +3568,8 @@ class App:
              open_launcher()          # 没有就拉起来；已经有了就在「显示 / 收进托盘」之间切
          elif name == 'f1':
              self.begin_config()
@@ -770,7 +1254,48 @@ index 04ef703..d515f74 100644
          elif name in ('up', 'down'):
              conf['size'] = max(14, min(72, int(conf['size']) + (2 if name == 'up' else -2)))
              save_conf(conf, ['size'])
-@@ -3612,6 +3965,14 @@ class App:
+@@ -3548,6 +4342,40 @@ class App:
+                     log('engine error', str(ev)[:160])
+                 elif kind == 'ready':
+                     log('engine ready', str(ev)[:140])
++                    # worker 每次启动都会重发 ready：用它的通道表重置全部资源
++                    # 状态，上一进程的 ready/错误不能留下来冒充当前状态。
++                    self._ev_ready = set(_ev_channel_ids(ev.get('channels')))
++                    self._ev_errors = {}
++                    self._ev_status = (0, 0, [])
++                    self._ev_loaded = None
++                    self._ev_loading = None
++                elif kind == 'resources_reloaded':
++                    chans = list(_ev_channel_ids(ev.get('channels')))
++                    log('resources reloaded', ','.join(chans)[:120])
++                    # reconfigure 换了通道集合：旧的 ready/错误一并作废，
++                    # 新集合里的通道重新等 resource_status 报到。
++                    self._ev_ready = set(chans)
++                    self._ev_errors = {k: v for k, v in (self._ev_errors or {}).items()
++                                       if k in self._ev_ready}
++                elif kind == 'resource_status':
++                    try:
++                        self._ev_status = (int(ev.get('loaded') or 0),
++                                           int(ev.get('loading') or 0),
++                                           list(ev.get('issues') or []))
++                    except (TypeError, ValueError):
++                        self._ev_status = (0, 0, [])
++                    # 引擎可选增强：带了 per-channel 明细就用它精确判定。
++                    _lc = ev.get('loaded_channels')
++                    _lgc = ev.get('loading_channels')
++                    self._ev_loaded = set(_ev_channel_ids(_lc)) if _lc is not None else None
++                    self._ev_loading = set(_ev_channel_ids(_lgc)) if _lgc is not None else None
++                elif kind == 'resource_error':
++                    ch = str(ev.get('channel') or '').strip().lower()
++                    msg = str(ev.get('message') or '').strip()
++                    if ch:
++                        self._ev_errors = dict(self._ev_errors or {})
++                        self._ev_errors[ch] = msg
++                        log('resource error', ch, msg[:100])
+                 else:
+                     self.seen = getattr(self, 'seen', {})
+                     if kind in ('credit', 'loopback'):
+@@ -3612,6 +4440,14 @@ class App:
          if abs(m - self._conf_mtime) < 0.001:
              return
          self._conf_mtime = m
@@ -785,7 +1310,16 @@ index 04ef703..d515f74 100644
          if abs(m - _CONF_WRITTEN[0]) < 0.02:
              # 是咱们自己刚写的（电台名、显隐这类），别为了它重排所有条：
              # 重排会清掉正在显示的字，屏幕上就是一下黑一下亮。
-@@ -3728,8 +4089,8 @@ def main():
+@@ -3691,6 +4527,8 @@ class App:
+             self.reload_conf_if_changed()
+         except Exception as exc:
+             log('conf reload failed', repr(exc))
++        # 引擎存活快照给事件开关卡片用（引擎离线时四张卡都显示「引擎未连接」）
++        self._ev_alive = bool(getattr(self.engine, 'alive', False))
+         try:
+             self._watch_engine()
+         except Exception as exc:
+@@ -3728,8 +4566,8 @@ def main():
      # CreateMutexW 会把名字当乱码，启动器 OpenExisting 就打不开。
      kernel32.CreateMutexW.restype = ctypes.c_void_p
      kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]

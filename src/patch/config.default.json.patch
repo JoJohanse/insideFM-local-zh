@@ -1,10 +1,27 @@
 --- a/config.default.json
 +++ b/config.default.json
-@@ -10,6 +10,7 @@
+@@ -10,9 +10,24 @@
    "caption": true,
    "status": false,
    "game_only": true,
-+  "unload_disabled": false,
++  "unload_disabled": true,
    "game_process": "larp,larpcity,vodka,lvegas,moxya,gta,gta6,scarlett,scarlettx,xvalkyrie,victory,darner,arclab,game_scarlett_master,america,americalauncher,americaluncher,rockstar,rockstargames,rockstarlauncher,rgl,vicecity,grandtheftauto",
    "align": "right",
    "auto_follow": true,
++  "events": {
++    "music": {
++      "enabled": true
++    },
++    "radio": {
++      "enabled": true
++    },
++    "npc": {
++      "enabled": true
++    },
++    "police": {
++      "enabled": true
++    }
++  },
+   "bars": {
+     "music": {
+       "x": 0,
