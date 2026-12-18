@@ -1,0 +1,31 @@
+diff --git a/app/gamesub/config.py b/app/gamesub/config.py
+index 50fd51b..c8174fe 100644
+--- a/app/gamesub/config.py
++++ b/app/gamesub/config.py
+@@ -25,6 +25,13 @@ class Config:
+     track_error: float = 0.24
+     track_memory: float = 2.0
+     overlap_density: float = 140.0  # query only; zero disables the second pass
++    # Optional discovery tuning for the police target backend. None keeps the
++    # TargetOptions default (or GAMESUB_* environment override) so unchanged
++    # engine.json files behave exactly as before.
++    candidate_votes: int | None = None
++    fresh_endings: int | None = None
++    minimum_span: float | None = None
++    offset_limit: int | None = None
+ 
+     def __post_init__(self):
+         if not (6000 <= self.rate <= 48000 and 0 < self.interval <= self.warmup <= self.window <= 12
+@@ -33,7 +40,11 @@ class Config:
+                 and self.max_postings > 0 and 0 < self.fresh <= self.window and self.coast >= self.fresh
+                 and 0 < self.slew <= self.jump and self.silence_db < 0
+                 and self.track_votes >= 3 and 0 < self.track_error <= self.jump
+-                and self.track_memory >= self.interval and 0 <= self.overlap_density <= 300):
++                and self.track_memory >= self.interval and 0 <= self.overlap_density <= 300
++                and (self.candidate_votes is None or self.candidate_votes >= 3)
++                and (self.fresh_endings is None or self.fresh_endings >= 1)
++                and (self.minimum_span is None or self.minimum_span >= 0)
++                and (self.offset_limit is None or self.offset_limit >= 1)):
+             raise ValueError('无效的引擎配置')
+ 
+     @classmethod

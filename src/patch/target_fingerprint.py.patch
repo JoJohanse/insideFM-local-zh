@@ -1,0 +1,85 @@
+diff --git a/app/gamesub/target_fingerprint.py b/app/gamesub/target_fingerprint.py
+index b694805..ea3a041 100644
+--- a/app/gamesub/target_fingerprint.py
++++ b/app/gamesub/target_fingerprint.py
+@@ -9,6 +9,7 @@ from collections import OrderedDict, defaultdict
+ from dataclasses import dataclass, replace
+ import json
+ import hashlib
++import os
+ from math import log1p
+ from pathlib import Path
+ import time
+@@ -25,6 +26,16 @@ from .spectral_templates import SHORT_SECONDS, verify as verify_spectral
+ from .waveform_templates import FilteredReference
+ 
+ 
++def _option(cfg, field, env, default, cast):
++    """Resolve one discovery threshold: engine.json field > env override > default."""
++    value = getattr(cfg, field, None) if cfg is not None else None
++    if value is None:
++        value = os.environ.get(env)
++    if value is None or value == '':
++        return default
++    return cast(value)
++
++
+ @dataclass(frozen=True)
+ class TargetOptions:
+     # All changes are query-side; None selects the unmodified raw extractor.
+@@ -32,6 +43,8 @@ class TargetOptions:
+     extra_phases: bool = True
+     rare_weights: bool = True
+     candidate_votes: int = 5
++    fresh_endings: int = 2
++    minimum_span: float = .5
+     candidate_limit: int = 3
+     offset_limit: int = 256
+     correlation: float = .16
+@@ -42,10 +55,27 @@ class TargetOptions:
+     cache_rows: int = 2000000
+     pending_seconds: float = .75
+ 
++    @classmethod
++    def from_config(cls, cfg=None):
++        # engine.json (Config) wins over the environment, which wins over the
++        # dataclass defaults above. resources.py also stamps the police config
++        # so the isolated discovery child receives the resolved values.
++        return cls(
++            candidate_votes=_option(cfg, 'candidate_votes', 'GAMESUB_CANDIDATE_VOTES',
++                                    cls.candidate_votes, int),
++            fresh_endings=_option(cfg, 'fresh_endings', 'GAMESUB_FRESH_ENDINGS',
++                                  cls.fresh_endings, int),
++            minimum_span=_option(cfg, 'minimum_span', 'GAMESUB_MINIMUM_SPAN',
++                                 cls.minimum_span, float),
++            offset_limit=_option(cfg, 'offset_limit', 'GAMESUB_OFFSET_LIMIT',
++                                 cls.offset_limit, int),
++        )
++
+     def __post_init__(self):
+         if self.extraction not in ('raw', 'weighted', 'stratified', 'whitened', 'adaptive', 'combined'):
+             raise ValueError('Unknown query extractor')
+         if not (self.candidate_votes >= 3 and self.candidate_limit >= 1 and self.offset_limit >= 1
++                and self.fresh_endings >= 1 and self.minimum_span >= 0
+                 and 0 < self.correlation < 1 and self.decoy_ratio > 1
+                 and self.minimum_overlap > 0 and self.tolerance > 0
+                 and self.cache_keys > 0 and self.cache_rows > 0
+@@ -304,7 +334,7 @@ class TargetLibrary(Library):
+         # Equivalent peak loops are already checked against the stock analyzer.
+         self.an = fast_analyzer(cfg.density)
+         self.overlap_an = fast_analyzer(cfg.overlap_density) if self.overlap_an else None
+-        self.options = options or TargetOptions()
++        self.options = options or TargetOptions.from_config(cfg)
+         self.references = references
+         self.spectral_references = None
+         self.posting_index = posting_index
+@@ -524,7 +554,8 @@ class TargetLibrary(Library):
+             ends = {t+(h & 63) for h, t in hits if (t+(h & 63))*frame >= duration-self.cfg.fresh}
+             ts = [t for _, t in hits]
+             pos = d*frame+duration
+-            if (len(ends) < 2 or (max(ts)-min(ts))*frame < .5
++            if (len(ends) < self.options.fresh_endings
++                    or (max(ts)-min(ts))*frame < self.options.minimum_span
+                     or not 0 <= pos <= self.tracks[n][2]+.12):
+                 continue
+             ranked.append(dict(n=n, d=d, hits=hits, count=len(unique),

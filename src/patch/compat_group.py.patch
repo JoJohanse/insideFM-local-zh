@@ -1,0 +1,13 @@
+diff --git a/app/gamesub/compat_group.py b/app/gamesub/compat_group.py
+index 7cae7e5..efe53a9 100644
+--- a/app/gamesub/compat_group.py
++++ b/app/gamesub/compat_group.py
+@@ -234,7 +234,7 @@ class LegacyPoliceProvider:
+                         lib.track_postings = index.track_postings
+                     else:
+                         lib = TargetLibrary.__new__(TargetLibrary)
+-                    lib.cfg, lib.options = resource.config, TargetOptions()
++                    lib.cfg, lib.options = resource.config, TargetOptions.from_config(resource.config)
+                     lib.posting_index, lib.tracks = index, tracks
+                     lib.by_id = _TrackNumbers(tracks)
+                     lib.track_slots = tracks.maximum + 1

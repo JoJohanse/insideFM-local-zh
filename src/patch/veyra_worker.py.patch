@@ -1,5 +1,5 @@
 diff --git a/app/gamesub/veyra_worker.py b/app/gamesub/veyra_worker.py
-index 47ecdfb..ae6a4f5 100644
+index 568b0f7..f7370bb 100644
 --- a/app/gamesub/veyra_worker.py
 +++ b/app/gamesub/veyra_worker.py
 @@ -671,6 +671,7 @@ def _serve_resources(resources, fd, manifest=None, language='zh-Hans', path_issu
