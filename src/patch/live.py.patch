@@ -1,0 +1,214 @@
+diff --git a/app/gamesub/live.py b/app/gamesub/live.py
+index 4a17bb7..3313168 100644
+--- a/app/gamesub/live.py
++++ b/app/gamesub/live.py
+@@ -1,4 +1,4 @@
+-import collections, json, sys, threading, time, math
++import collections, json, os, sys, threading, time, math, wave
+ from copy import copy, deepcopy
+ from dataclasses import replace
+ import numpy as np
+@@ -11,6 +11,14 @@ from .audio import AudioInput, devices
+ 
+ _BP = (120.0, 3400.0)
+ 
++# Structured diagnostics only for these resource backends by default. Override
++# with INSIDEFM_POLICE_DIAG_BACKENDS (comma separated) or disable with
++# INSIDEFM_POLICE_DIAG=0. Other channels keep the original compact [probe] line.
++_POLICE_DIAG_BACKENDS = ('police_unified',)
++_POLICE_DIAG_INTERVAL = 15.0
++_POLICE_DUMP_RATE = 16000
++_POLICE_DUMP_SECONDS = 30.0
++
+ 
+ def _bandpass(y, rate, lo=None, hi=None):
+     """警用电台本质是电话带宽（300-3400 Hz）。枪声/爆炸的能量压在这条带外，
+@@ -135,6 +143,32 @@ class Engine:
+         self.priority_had_proposals=False
+         self.priority_committed=False
+         self.priority_over_budget=0
++        backend=getattr(lib,'resource_backend',None)
++        if backend is None and type(lib).__name__=='UnifiedTargetLibrary':
++            backend='police_unified'
++        self._resource_backend=backend or ''
++        self._diag_enabled=False
++        if os.environ.get('INSIDEFM_POLICE_DIAG','1') not in ('0','off','no','false','False'):
++            allowed=os.environ.get('INSIDEFM_POLICE_DIAG_BACKENDS')
++            allowed=(_POLICE_DIAG_BACKENDS if allowed is None else
++                     tuple(x.strip() for x in allowed.split(',') if x.strip()))
++            self._diag_enabled=self._resource_backend in allowed
++        try:
++            interval=float(os.environ.get('INSIDEFM_POLICE_DIAG_INTERVAL',str(_POLICE_DIAG_INTERVAL)))
++            if not math.isfinite(interval) or interval<=0:
++                interval=_POLICE_DIAG_INTERVAL
++        except ValueError:
++            interval=_POLICE_DIAG_INTERVAL
++        self._diag_interval=interval
++        self._diag_state=None
++        self._diag_at=0.0
++        self._diag_step_silent=False
++        self._dump_ready=False
++        self._dump_dir=None
++        self._dump_end=None
++        self._dump_seq=0
++        self._dump_buf=[]
++        self._dump_count=0
+     def _new_tracker(self):
+         return (self.tracker_type(self.lib.cfg) if self.song_channel else
+                 self.tracker_type(self.lib.cfg,pending_ttl=getattr(self.lib,'candidate_ttl',0.)))
+@@ -149,11 +183,17 @@ class Engine:
+         self.priority_committed=False
+         self.police=PoliceState()
+         self.police_origin=None
++        self._diag_state=None
++        self._diag_at=0.0
++        self._flush_dump()
++        self._dump_end=None
+         with self.d.lock:
+             self.d.line=Timeline()
+             self.d.police_status=self.d.police_report=None
+     def step(self,y,end):
+         c=self.lib.cfg
++        if self._resource_backend=='police_unified':
++            self._capture_dump(y,end)
+         start=time.perf_counter()
+         mask=getattr(self.lib,'audio_channel_mask',0)
+         views=audio_views(y,mask)
+@@ -187,6 +227,7 @@ class Engine:
+             level=level_db(self.query_pcm)
+             silent=level<c.silence_db
+         self.last_evidence=evidence
++        self._diag_step_silent=bool(silent)
+         self._apply_evidence(evidence,end,level,silent,start)
+         return evidence.discovery
+ 
+@@ -238,6 +279,7 @@ class Engine:
+             silent=level<self.lib.cfg.silence_db
+         def within_budget():
+             return (time.perf_counter()-start)*1000<=budget_ms
++        self._diag_step_silent=bool(silent)
+         if not self._apply_evidence(evidence,end,level,silent,start,tracker=tracker,commit_guard=within_budget):
+             self.priority_over_budget+=1
+             return None
+@@ -251,16 +293,121 @@ class Engine:
+         """SEARCHING 时把「有声音但认不出」落进 engine.err（只观测，不参与任何判断）。"""
+         if line.state=='LOCKED':
+             self._search_since=0.0
++            if self._diag_enabled:
++                self._police_diag(line, level, 0.0)
+             return
+         now=time.monotonic()
+         if not getattr(self,'_search_since',0.0):
+             self._search_since=now
+         waited=now-self._search_since
++        if self._diag_enabled:
++            self._police_diag(line, level, waited, now)
++            return
+         if waited>=15.0 and now-getattr(self,'_probe_at',0.0)>=15.0:
+             self._probe_at=now
+             print('[probe] searching %ds level=%.1f dB' % (int(waited), float(level or 0.0)),
+                   file=sys.stderr, flush=True)
+ 
++    def _police_diag(self, line, level, waited, now=None):
++        """police_unified 的结构化诊断行：SEARCHING 按间隔打，LOCKED 稳定后停。"""
++        now=time.monotonic() if now is None else now
++        state=line.state
++        changed=state!=self._diag_state
++        if not changed and (state=='LOCKED' or now-self._diag_at<self._diag_interval):
++            return
++        self._diag_state=state
++        self._diag_at=now
++        self._probe_at=now
++        diag=getattr(self.lib,'last_diagnostics',None) or {}
++        if self._diag_step_silent:
++            stage,qh,candidates,ambiguous,verification='silent',0,[],False,None
++        else:
++            stage=str(diag.get('stage','-'))
++            qh=int(diag.get('query_hashes',0) or 0)
++            candidates=diag.get('candidates') or []
++            ambiguous=bool(diag.get('ambiguous'))
++            verification=diag.get('verification')
++        rows=[]
++        for row in list(candidates)[:5]:
++            if isinstance(row,dict):
++                rows.append('%s:count=%s:score=%.3f' % (row.get('audio_id','-'),
++                    row.get('count','-'), float(row.get('score',0.0))))
++        if isinstance(verification,dict):
++            ver='pass:corr=%.3f:floor=%.3f:can=%d' % (
++                float(verification.get('correlation',0.0)),
++                float(verification.get('decoy_floor',0.0)),
++                int(bool(verification.get('can_confirm',True))))
++        else:
++            ver='none'
++        matched=getattr(line,'match',None) if state=='LOCKED' else None
++        extra=' id=%s' % getattr(matched,'audio_id','-') if matched is not None else ''
++        print('[police-diag %s] state=%s waited=%ds level=%.1f dB stage=%s qh=%d amb=%d cands=%d [%s] ver=%s%s' % (
++            time.strftime('%Y-%m-%d %H:%M:%S'), state, int(waited), float(level or 0.0),
++            stage, qh, int(ambiguous), len(candidates), '; '.join(rows), ver, extra),
++            file=sys.stderr, flush=True)
++
++    def _capture_dump(self, y, end):
++        if not self._dump_ready:
++            self._dump_ready=True
++            folder=os.environ.get('INSIDEFM_POLICE_DUMP','').strip()
++            if folder:
++                try:
++                    os.makedirs(folder,exist_ok=True)
++                    self._dump_dir=folder
++                except OSError:
++                    self._dump_dir=None
++        folder=self._dump_dir
++        if not folder:
++            return
++        arr=np.asarray(y)
++        if arr.ndim>1:
++            arr=arr.mean(axis=1)
++        arr=np.asarray(arr,dtype=np.float32)
++        if len(arr) and self.lib.cfg.rate!=_POLICE_DUMP_RATE:
++            arr=resample_audio(arr,self.lib.cfg.rate,_POLICE_DUMP_RATE)
++        if self._dump_end is None:
++            fresh=arr
++        else:
++            count=int(round((float(end)-self._dump_end)*_POLICE_DUMP_RATE))
++            fresh=arr[:0] if count<=0 else arr[-min(count,len(arr)):]
++        self._dump_end=float(end)
++        if not len(fresh):
++            return
++        self._dump_buf.append(fresh)
++        self._dump_count+=len(fresh)
++        limit=int(_POLICE_DUMP_RATE*_POLICE_DUMP_SECONDS)
++        while self._dump_count>=limit:
++            merged=np.concatenate(self._dump_buf) if len(self._dump_buf)>1 else self._dump_buf[0]
++            chunk,rest=merged[:limit],merged[limit:]
++            self._dump_buf=[rest] if len(rest) else []
++            self._dump_count=len(rest)
++            self._write_dump(folder,chunk,'')
++
++    def _write_dump(self, folder, chunk, suffix):
++        try:
++            name='police-%s-%03d%s.wav' % (time.strftime('%Y%m%d-%H%M%S'),self._dump_seq,suffix)
++            self._dump_seq+=1
++            path=os.path.join(folder,name)
++            pcm=np.clip(np.asarray(chunk,dtype=np.float32),-1.0,1.0)
++            data=(pcm*32767.0).astype('<i2').tobytes()
++            with wave.open(path,'wb') as out:
++                out.setnchannels(1)
++                out.setsampwidth(2)
++                out.setframerate(_POLICE_DUMP_RATE)
++                out.writeframes(data)
++            print('[police-dump] %s %.1fs' % (path,len(chunk)/_POLICE_DUMP_RATE),
++                  file=sys.stderr, flush=True)
++        except Exception as exc:
++            print('[police-dump] failed: %s' % exc, file=sys.stderr, flush=True)
++
++    def _flush_dump(self):
++        if not getattr(self,'_dump_dir',None) or not getattr(self,'_dump_count',0):
++            return
++        merged=np.concatenate(self._dump_buf) if len(self._dump_buf)>1 else self._dump_buf[0]
++        self._dump_buf=[]
++        self._dump_count=0
++        self._write_dump(self._dump_dir,merged,'-part')
++
+     def _apply_evidence(self,evidence,end,level,silent,start,*,tracker=None,commit_guard=None):
+         c=self.lib.cfg
+         tracker=self.tracker if tracker is None else tracker
