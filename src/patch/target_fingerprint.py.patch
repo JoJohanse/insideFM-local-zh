@@ -1,5 +1,5 @@
 diff --git a/app/gamesub/target_fingerprint.py b/app/gamesub/target_fingerprint.py
-index b694805..85cc46b 100644
+index b694805..2d0ea37 100644
 --- a/app/gamesub/target_fingerprint.py
 +++ b/app/gamesub/target_fingerprint.py
 @@ -9,6 +9,7 @@ from collections import OrderedDict, defaultdict
@@ -83,16 +83,17 @@ index b694805..85cc46b 100644
                  and self.cache_keys > 0 and self.cache_rows > 0
                  and 0 <= self.pending_seconds <= 1.5):
              raise ValueError('Invalid target query options')
-@@ -189,6 +233,8 @@ class WaveformVerifier:
+@@ -189,6 +233,9 @@ class WaveformVerifier:
      """Independent PCM evidence in a small neighborhood of a retrieved position."""
      def __init__(self, rate, options):
          self.rate, self.options = rate, options
 +        self.last_reject = None
 +        self.last_approx = 0
++        self.last_reject_detail = {}
          self.sos = signal.butter(4, [300, min(3500, .45*rate)], fs=rate,
                                   btype='bandpass', output='sos')
  
-@@ -198,19 +244,40 @@ class WaveformVerifier:
+@@ -198,19 +245,42 @@ class WaveformVerifier:
          # Gain and polarity invariant; emphasize transients over engine hum.
          return signal.lfilter([1, -.9], [1], signal.sosfilt(self.sos, x)).astype(float)
  
@@ -101,6 +102,7 @@ index b694805..85cc46b 100644
          opt, sr = self.options, self.rate
 +        self.last_reject = None
 +        self.last_approx = 0
++        self.last_reject_detail = {}
 +        # Relax only long *_approx_v1 references: the approximate template
 +        # differs from live TTS so hash votes carry it but PCM correlation is
 +        # weaker. Raw recordings and generic candidates always stay strict.
@@ -135,10 +137,11 @@ index b694805..85cc46b 100644
 +            minimum = overlap_floor
          if last-first < round(minimum*sr):
 +            self.last_reject = 'short' if short else 'overlap'
++            self.last_reject_detail = dict(overlap=(last-first)/sr, min_overlap=minimum)
              return None
          q, x = self._filter(query), self._filter(reference)
          ref = x[origin+first:origin+last]
-@@ -227,14 +294,18 @@ class WaveformVerifier:
+@@ -227,14 +297,24 @@ class WaveformVerifier:
          decoys = [abs(float(np.dot(aligned, np.roll(ref, round(s*sr)))))/norm
                    for s in (.23, .41, .67, .89)]
          floor = max(.015, float(np.median(decoys)))
@@ -147,9 +150,15 @@ index b694805..85cc46b 100644
 -        if corr < correlation or corr < ratio*floor:
 +        if corr < corr_floor:
 +            self.last_reject = 'corr'
++            self.last_reject_detail = dict(corr=corr, corr_floor=corr_floor,
++                                           decoy_floor=floor)
 +            return None
 +        if corr < decoy_ratio*floor:
 +            self.last_reject = 'decoy'
++            self.last_reject_detail = dict(corr=corr, corr_floor=corr_floor,
++                                           decoy_floor=floor,
++                                           decoy_floor_limit=decoy_ratio*floor,
++                                           decoy_ratio=decoy_ratio)
              return None
          coverage = (last-first)/len(reference)
 +        self.last_reject = None
@@ -160,7 +169,7 @@ index b694805..85cc46b 100644
                      can_confirm=not short or coverage >= .75)
  
  
-@@ -304,7 +375,7 @@ class TargetLibrary(Library):
+@@ -304,7 +384,7 @@ class TargetLibrary(Library):
          # Equivalent peak loops are already checked against the stock analyzer.
          self.an = fast_analyzer(cfg.density)
          self.overlap_an = fast_analyzer(cfg.overlap_density) if self.overlap_an else None
@@ -169,7 +178,7 @@ index b694805..85cc46b 100644
          self.references = references
          self.spectral_references = None
          self.posting_index = posting_index
-@@ -524,7 +595,8 @@ class TargetLibrary(Library):
+@@ -524,7 +604,8 @@ class TargetLibrary(Library):
              ends = {t+(h & 63) for h, t in hits if (t+(h & 63))*frame >= duration-self.cfg.fresh}
              ts = [t for _, t in hits]
              pos = d*frame+duration

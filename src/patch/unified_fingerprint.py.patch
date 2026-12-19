@@ -1,8 +1,8 @@
 diff --git a/app/gamesub/unified_fingerprint.py b/app/gamesub/unified_fingerprint.py
-index 1a85d29..f1cb650 100644
+index 1a85d29..d5998e1 100644
 --- a/app/gamesub/unified_fingerprint.py
 +++ b/app/gamesub/unified_fingerprint.py
-@@ -102,17 +102,42 @@ class UnifiedTargetLibrary(TargetLibrary):
+@@ -102,17 +102,47 @@ class UnifiedTargetLibrary(TargetLibrary):
                  chosen.add(public)
          return [row for row in ranked if self.identities[row['n']][0] in chosen]
  
@@ -39,15 +39,20 @@ index 1a85d29..f1cb650 100644
 +            if result is None:
 +                reason = getattr(self.verifier, 'last_reject', None)
 +                if reason:
++                    detail = dict(getattr(self.verifier, 'last_reject_detail', None) or {})
++                    if reason == 'short':
++                        detail['count'] = row['count']
++                        detail['min_votes'] = self.cfg.min_votes
 +                    rejects.append(dict(audio_id=public, variant=variant, count=row['count'],
-+                        reason=reason, approx=int(getattr(self.verifier, 'last_approx', 0))))
++                        reason=reason, approx=int(getattr(self.verifier, 'last_approx', 0)),
++                        **detail))
 +                continue
 +            if low_quality and row['count'] < self.cfg.min_votes + 2:
 +                continue
              if result and (not result['short_reference'] or row['count'] >= self.cfg.min_votes):
                  if row.get('early_retry'):
                      # For this one-shot retry, no old hashes are fresh votes.
-@@ -124,6 +149,7 @@ class UnifiedTargetLibrary(TargetLibrary):
+@@ -124,6 +154,7 @@ class UnifiedTargetLibrary(TargetLibrary):
                          continue
                      result=dict(result,early_split=pair)
                  verified.append((row, result))

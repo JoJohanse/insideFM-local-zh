@@ -1,5 +1,5 @@
 diff --git a/app/gamesub/live.py b/app/gamesub/live.py
-index 4a17bb7..97e92bf 100644
+index 4a17bb7..08987b1 100644
 --- a/app/gamesub/live.py
 +++ b/app/gamesub/live.py
 @@ -1,4 +1,4 @@
@@ -90,7 +90,7 @@ index 4a17bb7..97e92bf 100644
          if not self._apply_evidence(evidence,end,level,silent,start,tracker=tracker,commit_guard=within_budget):
              self.priority_over_budget+=1
              return None
-@@ -251,16 +293,128 @@ class Engine:
+@@ -251,16 +293,148 @@ class Engine:
          """SEARCHING 时把「有声音但认不出」落进 engine.err（只观测，不参与任何判断）。"""
          if line.state=='LOCKED':
              self._search_since=0.0
@@ -143,8 +143,28 @@ index 4a17bb7..97e92bf 100644
 +            rejects=diag.get('rejects') or []
 +            if rejects:
 +                top=max(rejects,key=lambda r:int(r.get('count',0) or 0))
-+                ver='reject:%s:approx=%d:cnt=%s' % (str(top.get('reason','?')),
-+                    int(bool(top.get('approx',0))), top.get('count','?'))
++                reason=str(top.get('reason','?'))
++                parts=['reject:%s:approx=%d:cnt=%s' % (reason,
++                    int(bool(top.get('approx',0))), top.get('count','?'))]
++                if reason in ('corr','decoy'):
++                    for key,label in (('corr','corr'),('corr_floor','cfloor'),
++                                      ('decoy_floor','dfloor')):
++                        if key in top:
++                            parts.append(':%s=%.3f' % (label,float(top[key])))
++                    if reason=='decoy' and 'decoy_floor_limit' in top:
++                        parts.append(':dlimit=%.3f' % float(top['decoy_floor_limit']))
++                elif reason=='overlap':
++                    for key,label in (('overlap','overlap'),('min_overlap','min')):
++                        if key in top:
++                            parts.append(':%s=%.3f' % (label,float(top[key])))
++                elif reason=='short':
++                    for key,label in (('count','count'),('min_votes','min_votes')):
++                        if key in top:
++                            parts.append(':%s=%s' % (label,top[key]))
++                    for key,label in (('overlap','overlap'),('min_overlap','min')):
++                        if key in top:
++                            parts.append(':%s=%.3f' % (label,float(top[key])))
++                ver=''.join(parts)
 +            else:
 +                ver='none'
 +        matched=getattr(line,'match',None) if state=='LOCKED' else None
