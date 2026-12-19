@@ -1,5 +1,5 @@
 diff --git a/app/gamesub/live.py b/app/gamesub/live.py
-index 4a17bb7..3313168 100644
+index 4a17bb7..97e92bf 100644
 --- a/app/gamesub/live.py
 +++ b/app/gamesub/live.py
 @@ -1,4 +1,4 @@
@@ -90,7 +90,7 @@ index 4a17bb7..3313168 100644
          if not self._apply_evidence(evidence,end,level,silent,start,tracker=tracker,commit_guard=within_budget):
              self.priority_over_budget+=1
              return None
-@@ -251,16 +293,121 @@ class Engine:
+@@ -251,16 +293,128 @@ class Engine:
          """SEARCHING 时把「有声音但认不出」落进 engine.err（只观测，不参与任何判断）。"""
          if line.state=='LOCKED':
              self._search_since=0.0
@@ -134,12 +134,19 @@ index 4a17bb7..3313168 100644
 +                rows.append('%s:count=%s:score=%.3f' % (row.get('audio_id','-'),
 +                    row.get('count','-'), float(row.get('score',0.0))))
 +        if isinstance(verification,dict):
-+            ver='pass:corr=%.3f:floor=%.3f:can=%d' % (
++            ver='pass:corr=%.3f:floor=%.3f:can=%d:approx=%d' % (
 +                float(verification.get('correlation',0.0)),
 +                float(verification.get('decoy_floor',0.0)),
-+                int(bool(verification.get('can_confirm',True))))
++                int(bool(verification.get('can_confirm',True))),
++                int(bool(verification.get('approx',0))))
 +        else:
-+            ver='none'
++            rejects=diag.get('rejects') or []
++            if rejects:
++                top=max(rejects,key=lambda r:int(r.get('count',0) or 0))
++                ver='reject:%s:approx=%d:cnt=%s' % (str(top.get('reason','?')),
++                    int(bool(top.get('approx',0))), top.get('count','?'))
++            else:
++                ver='none'
 +        matched=getattr(line,'match',None) if state=='LOCKED' else None
 +        extra=' id=%s' % getattr(matched,'audio_id','-') if matched is not None else ''
 +        print('[police-diag %s] state=%s waited=%ds level=%.1f dB stage=%s qh=%d amb=%d cands=%d [%s] ver=%s%s' % (

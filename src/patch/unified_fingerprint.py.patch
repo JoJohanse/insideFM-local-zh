@@ -1,0 +1,57 @@
+diff --git a/app/gamesub/unified_fingerprint.py b/app/gamesub/unified_fingerprint.py
+index 1a85d29..f1cb650 100644
+--- a/app/gamesub/unified_fingerprint.py
++++ b/app/gamesub/unified_fingerprint.py
+@@ -102,17 +102,42 @@ class UnifiedTargetLibrary(TargetLibrary):
+                 chosen.add(public)
+         return [row for row in ranked if self.identities[row['n']][0] in chosen]
+ 
++    def _low_quality_source(self, public, variant):
++        """Generic unlinked subtitles must not lock over real dispatch audio."""
++        if variant != 'officers_generic_candidate_v1':
++            return False
++        catalog = getattr(self, 'police_metadata', None)
++        if catalog is None:
++            return False
++        info = catalog.resolve((public,))
++        if not info:
++            return False
++        return (info.get('native_association_verified') is False
++                or 'unlinked_resource_subtitle' in (info.get('metadata_status') or ()))
++
+     def _verify(self, candidates, y, end):
+         verified = []
++        rejects = []
+         for row in candidates:
+             internal = self.tracks[row['n']][0]
+             public, variant = self.identities[row['n']]
++            low_quality = self._low_quality_source(public, variant)
+             self.last_diagnostics['candidates'].append(dict(audio_id=public, reference_id=internal,
+-                variant=variant, count=row['count'], score=row['score'], position=row['position']))
++                variant=variant, count=row['count'], score=row['score'], position=row['position'],
++                low_quality=int(low_quality)))
+             reference = self.references(internal) if self.references else None
+             if reference is None:
+                 continue
+-            result = self.verifier(y, reference, row['position'])
++            result = self.verifier(y, reference, row['position'],
++                                   variant=variant, strict=low_quality)
++            if result is None:
++                reason = getattr(self.verifier, 'last_reject', None)
++                if reason:
++                    rejects.append(dict(audio_id=public, variant=variant, count=row['count'],
++                        reason=reason, approx=int(getattr(self.verifier, 'last_approx', 0))))
++                continue
++            if low_quality and row['count'] < self.cfg.min_votes + 2:
++                continue
+             if result and (not result['short_reference'] or row['count'] >= self.cfg.min_votes):
+                 if row.get('early_retry'):
+                     # For this one-shot retry, no old hashes are fresh votes.
+@@ -124,6 +149,7 @@ class UnifiedTargetLibrary(TargetLibrary):
+                         continue
+                     result=dict(result,early_split=pair)
+                 verified.append((row, result))
++        self.last_diagnostics['rejects'] = rejects
+         verified.sort(key=lambda pair: (pair[0]['score'], pair[0]['count'], pair[1]['correlation']), reverse=True)
+         grouped = []
+         for row, result in verified:

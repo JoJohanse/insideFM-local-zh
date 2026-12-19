@@ -1,5 +1,5 @@
 diff --git a/app/gamesub/resources.py b/app/gamesub/resources.py
-index 60cc6e0..1c33c16 100644
+index 60cc6e0..d125236 100644
 --- a/app/gamesub/resources.py
 +++ b/app/gamesub/resources.py
 @@ -104,6 +104,9 @@ class Resource:
@@ -12,7 +12,7 @@ index 60cc6e0..1c33c16 100644
              return lib
          except BaseException:
              lib.close()
-@@ -182,7 +185,14 @@ def load_resources(path, language='zh-Hans', *, issues=None):
+@@ -182,7 +185,17 @@ def load_resources(path, language='zh-Hans', *, issues=None):
              if backend == 'police_unified':
                  # 资源包下发的 config 是官方原版（min_votes 9 / margin 1.55），短句偏保守。
                  # 这里只在内存里放宽，不写磁盘：资源更新时原版会覆盖文件，改这里才不会被冲掉。
@@ -24,7 +24,10 @@ index 60cc6e0..1c33c16 100644
 +                              candidate_votes=tuning.candidate_votes,
 +                              fresh_endings=tuning.fresh_endings,
 +                              minimum_span=tuning.minimum_span,
-+                              offset_limit=tuning.offset_limit)
++                              offset_limit=tuning.offset_limit,
++                              approx_corr_floor=tuning.approx_corr_floor,
++                              approx_decoy_ratio=tuning.approx_decoy_ratio,
++                              approx_minimum_overlap=tuning.approx_minimum_overlap)
              output.append(Resource(rid, database, cfg, backend, subtitles, index, references,
                                     int(row.get('priority', 0)), str(row.get('revision', '')),
                                     conversations, police_metadata, templates, spectral_templates, track_index))

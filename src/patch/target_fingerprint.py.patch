@@ -1,5 +1,5 @@
 diff --git a/app/gamesub/target_fingerprint.py b/app/gamesub/target_fingerprint.py
-index b694805..ea3a041 100644
+index b694805..85cc46b 100644
 --- a/app/gamesub/target_fingerprint.py
 +++ b/app/gamesub/target_fingerprint.py
 @@ -9,6 +9,7 @@ from collections import OrderedDict, defaultdict
@@ -27,16 +27,25 @@ index b694805..ea3a041 100644
  @dataclass(frozen=True)
  class TargetOptions:
      # All changes are query-side; None selects the unmodified raw extractor.
-@@ -32,6 +43,8 @@ class TargetOptions:
+@@ -32,22 +43,55 @@ class TargetOptions:
      extra_phases: bool = True
      rare_weights: bool = True
      candidate_votes: int = 5
-+    fresh_endings: int = 2
-+    minimum_span: float = .5
++    fresh_endings: int = 1
++    minimum_span: float = .35
      candidate_limit: int = 3
      offset_limit: int = 256
      correlation: float = .16
-@@ -42,10 +55,27 @@ class TargetOptions:
+     decoy_ratio: float = 2.5
+     minimum_overlap: float = 1.25
++    # Relaxed group for *_approx_v1 references: the approximate template
++    # differs from live TTS, so hash votes carry it but waveform correlation
++    # is weaker. Raw recordings and generic candidates keep the strict group.
++    approx_corr_floor: float = .12
++    approx_decoy_ratio: float = 2.0
++    approx_minimum_overlap: float = 1.0
+     tolerance: float = .075
+     cache_keys: int = 16384
      cache_rows: int = 2000000
      pending_seconds: float = .75
  
@@ -54,6 +63,12 @@ index b694805..ea3a041 100644
 +                                 cls.minimum_span, float),
 +            offset_limit=_option(cfg, 'offset_limit', 'GAMESUB_OFFSET_LIMIT',
 +                                 cls.offset_limit, int),
++            approx_corr_floor=_option(cfg, 'approx_corr_floor', 'GAMESUB_APPROX_CORR_FLOOR',
++                                      cls.approx_corr_floor, float),
++            approx_decoy_ratio=_option(cfg, 'approx_decoy_ratio', 'GAMESUB_APPROX_DECOY_RATIO',
++                                       cls.approx_decoy_ratio, float),
++            approx_minimum_overlap=_option(cfg, 'approx_minimum_overlap', 'GAMESUB_APPROX_MINIMUM_OVERLAP',
++                                           cls.approx_minimum_overlap, float),
 +        )
 +
      def __post_init__(self):
@@ -63,8 +78,89 @@ index b694805..ea3a041 100644
 +                and self.fresh_endings >= 1 and self.minimum_span >= 0
                  and 0 < self.correlation < 1 and self.decoy_ratio > 1
                  and self.minimum_overlap > 0 and self.tolerance > 0
++                and 0 < self.approx_corr_floor < 1 and self.approx_decoy_ratio > 1
++                and self.approx_minimum_overlap > 0
                  and self.cache_keys > 0 and self.cache_rows > 0
-@@ -304,7 +334,7 @@ class TargetLibrary(Library):
+                 and 0 <= self.pending_seconds <= 1.5):
+             raise ValueError('Invalid target query options')
+@@ -189,6 +233,8 @@ class WaveformVerifier:
+     """Independent PCM evidence in a small neighborhood of a retrieved position."""
+     def __init__(self, rate, options):
+         self.rate, self.options = rate, options
++        self.last_reject = None
++        self.last_approx = 0
+         self.sos = signal.butter(4, [300, min(3500, .45*rate)], fs=rate,
+                                  btype='bandpass', output='sos')
+ 
+@@ -198,19 +244,40 @@ class WaveformVerifier:
+         # Gain and polarity invariant; emphasize transients over engine hum.
+         return signal.lfilter([1, -.9], [1], signal.sosfilt(self.sos, x)).astype(float)
+ 
+-    def __call__(self, query, reference, position):
++    def __call__(self, query, reference, position, *, variant=None, strict=False):
+         opt, sr = self.options, self.rate
++        self.last_reject = None
++        self.last_approx = 0
++        # Relax only long *_approx_v1 references: the approximate template
++        # differs from live TTS so hash votes carry it but PCM correlation is
++        # weaker. Raw recordings and generic candidates always stay strict.
++        relax = bool(variant) and str(variant).endswith('_approx_v1') and not strict
++        if relax:
++            corr_floor = opt.approx_corr_floor
++            decoy_ratio = opt.approx_decoy_ratio
++            overlap_floor = opt.approx_minimum_overlap
++        else:
++            corr_floor = opt.correlation
++            decoy_ratio = opt.decoy_ratio
++            overlap_floor = opt.minimum_overlap
++        self.last_approx = int(relax)
+         radius = round(opt.tolerance*sr)
+         origin = round(position*sr)-len(query)
+         first = max(0, -origin)+radius
+         last = min(len(query), len(reference)-origin)-radius
+         seconds = len(reference)/sr
++        # Short-reference detection always uses the strict 1.25 s basis so
++        # the short rules (>=75% coverage, corr>=.55, 4x decoy) never move.
+         short = len(reference) < round((opt.minimum_overlap+2*opt.tolerance)*sr)
+-        # Short references cannot satisfy a fixed 1.25 s overlap. A partial
+-        # view may nominate them, but confirmation needs >=75% PCM coverage,
+-        # stronger correlation, stronger temporal decoys and ordinary votes.
+-        minimum = min(opt.minimum_overlap, max(.3, .55*seconds)) if short else opt.minimum_overlap
++        if short:
++            minimum = min(opt.minimum_overlap, max(.3, .55*seconds))
++            corr_floor, decoy_ratio = max(corr_floor, .55), max(decoy_ratio, 4.)
++            relax = False  # short references never use the relaxed floors
++            self.last_approx = 0
++        else:
++            minimum = overlap_floor
+         if last-first < round(minimum*sr):
++            self.last_reject = 'short' if short else 'overlap'
+             return None
+         q, x = self._filter(query), self._filter(reference)
+         ref = x[origin+first:origin+last]
+@@ -227,14 +294,18 @@ class WaveformVerifier:
+         decoys = [abs(float(np.dot(aligned, np.roll(ref, round(s*sr)))))/norm
+                   for s in (.23, .41, .67, .89)]
+         floor = max(.015, float(np.median(decoys)))
+-        correlation = max(opt.correlation, .55) if short else opt.correlation
+-        ratio = max(opt.decoy_ratio, 4.) if short else opt.decoy_ratio
+-        if corr < correlation or corr < ratio*floor:
++        if corr < corr_floor:
++            self.last_reject = 'corr'
++            return None
++        if corr < decoy_ratio*floor:
++            self.last_reject = 'decoy'
+             return None
+         coverage = (last-first)/len(reference)
++        self.last_reject = None
+         return dict(correlation=corr, decoy_floor=floor, overlap=(last-first)/sr,
+                     position=position-lag/sr, correction=lag/sr,
+                     short_reference=short, reference_coverage=coverage,
++                    approx=int(relax), verify_group='approx' if relax else 'strict',
+                     can_confirm=not short or coverage >= .75)
+ 
+ 
+@@ -304,7 +375,7 @@ class TargetLibrary(Library):
          # Equivalent peak loops are already checked against the stock analyzer.
          self.an = fast_analyzer(cfg.density)
          self.overlap_an = fast_analyzer(cfg.overlap_density) if self.overlap_an else None
@@ -73,7 +169,7 @@ index b694805..ea3a041 100644
          self.references = references
          self.spectral_references = None
          self.posting_index = posting_index
-@@ -524,7 +554,8 @@ class TargetLibrary(Library):
+@@ -524,7 +595,8 @@ class TargetLibrary(Library):
              ends = {t+(h & 63) for h, t in hits if (t+(h & 63))*frame >= duration-self.cfg.fresh}
              ts = [t for _, t in hits]
              pos = d*frame+duration

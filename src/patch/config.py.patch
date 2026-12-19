@@ -1,8 +1,8 @@
 diff --git a/app/gamesub/config.py b/app/gamesub/config.py
-index 50fd51b..c8174fe 100644
+index 50fd51b..5e19b8b 100644
 --- a/app/gamesub/config.py
 +++ b/app/gamesub/config.py
-@@ -25,6 +25,13 @@ class Config:
+@@ -25,6 +25,19 @@ class Config:
      track_error: float = 0.24
      track_memory: float = 2.0
      overlap_density: float = 140.0  # query only; zero disables the second pass
@@ -13,10 +13,16 @@ index 50fd51b..c8174fe 100644
 +    fresh_endings: int | None = None
 +    minimum_span: float | None = None
 +    offset_limit: int | None = None
++    # Optional per-variant waveform verification floors. None keeps the
++    # TargetOptions default (or GAMESUB_* override). Only *_approx_v1
++    # references use the relaxed group; raw recordings stay strict.
++    approx_corr_floor: float | None = None
++    approx_decoy_ratio: float | None = None
++    approx_minimum_overlap: float | None = None
  
      def __post_init__(self):
          if not (6000 <= self.rate <= 48000 and 0 < self.interval <= self.warmup <= self.window <= 12
-@@ -33,7 +40,11 @@ class Config:
+@@ -33,7 +46,14 @@ class Config:
                  and self.max_postings > 0 and 0 < self.fresh <= self.window and self.coast >= self.fresh
                  and 0 < self.slew <= self.jump and self.silence_db < 0
                  and self.track_votes >= 3 and 0 < self.track_error <= self.jump
@@ -25,7 +31,10 @@ index 50fd51b..c8174fe 100644
 +                and (self.candidate_votes is None or self.candidate_votes >= 3)
 +                and (self.fresh_endings is None or self.fresh_endings >= 1)
 +                and (self.minimum_span is None or self.minimum_span >= 0)
-+                and (self.offset_limit is None or self.offset_limit >= 1)):
++                and (self.offset_limit is None or self.offset_limit >= 1)
++                and (self.approx_corr_floor is None or 0 < self.approx_corr_floor < 1)
++                and (self.approx_decoy_ratio is None or self.approx_decoy_ratio > 1)
++                and (self.approx_minimum_overlap is None or self.approx_minimum_overlap > 0)):
              raise ValueError('无效的引擎配置')
  
      @classmethod
