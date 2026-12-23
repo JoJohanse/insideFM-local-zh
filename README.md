@@ -138,16 +138,16 @@ insideFM-local-zh\
     insidefm.asi         编译好的 ASI 宿主（Rust）
     insidefm.ini         默认配置
   src\
-    asi\                 ASI 宿主源码（Rust, MIT）
+    asi\                 ASI 宿主源码（Rust, MITNC-1.0）
     patch\               应用到上游 fishsub 的内存重构补丁
-  LICENSE                MIT（本项目与 fishsub 本体）
+  LICENSE                MITNC-1.0（本项目）；fishsub 本体仍为 MIT
   LICENSE-GPL-3.0.txt    上游引擎/数据许可证
   THIRD-PARTY.md         第三方来源说明
 ```
 
 ## 许可与致谢
 
-- 本项目（ASI 宿主、安装器、补丁）：**MIT**。
+- 本项目（ASI 宿主、安装器、补丁）：**MITNC-1.0**（见 `LICENSE`）。
 - 字幕叠加层上游：[fishsub](https://github.com/yiiyaahaa/fishsub) — MIT。
 - 识别引擎与字幕数据：[Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) — GPL-3.0，本项目不重新分发。
 
